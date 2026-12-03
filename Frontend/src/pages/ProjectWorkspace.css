@@ -1516,12 +1516,13 @@ body:has(.billing-category-select[data-editing="true"]) .sap-row-selector { visi
 .service-details-section { padding: 0 !important; overflow: hidden; }
 .service-details-section > .card-header { min-height: 36px; margin: 0 !important; padding: 0 12px; border-bottom: 1px solid #aebdd1; background: #f4f6f8; }
 .service-details-section > .card-header h2 { margin: 0; color: #1f2937; font-size: 13px; font-weight: 700; }
-.service-details-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; padding: 16px 3%; color: #607397; font-size: 12px; }
+.service-details-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; padding: 16px 3%; color: #607397; font-size: 12px; }
 .service-details-grid > div { display: flex; align-items: baseline; gap: 10px; }
 .service-details-grid strong { color: #26364d; font-weight: 500; }
 .service-details-grid select,.service-details-grid input { box-sizing: border-box; width: min(220px, 55%); min-width: 110px; height: 30px; padding: 4px 8px; border: 1px solid #8da6ca; border-radius: 5px; background: #fff; color: #26364d; font: inherit; }
 .service-details-grid input { width: 110px; min-width: 90px; }
 .service-details-grid small { display: inline; margin-left: 4px; font-size: 11px; font-weight: 400; }
+@media (max-width: 1000px) { .service-details-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 700px) { .service-details-grid { grid-template-columns: 1fr; gap: 12px; } }
 .work-package-summary{margin-bottom:6px;padding:12px 16px}
 .work-package-summary-title h1{font-size:18px}
@@ -1577,7 +1578,8 @@ body:has(.billing-category-select[data-editing="true"]) .sap-row-selector { visi
 .budget-table.editing .budget-duration{padding-left:5px;padding-right:5px}
 .budget-table.editing .work-package-duration-edit{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5px;width:100%;min-width:0}
 .budget-table.editing .work-package-duration-edit input{width:100%;min-width:0;padding:1px 3px;font-size:12px;letter-spacing:0}
-.budget-table.editing .data-table th.budget-staffing-heading{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.15}
+.budget-table .data-table th.budget-staffing-heading { white-space: pre-line; overflow-wrap: anywhere; line-height: 1.15; }
+.budget-table .budget-quantity { display: block; white-space: normal; overflow-wrap: anywhere; }
 .budget-table.editing .budget-numeric{text-align:right;font-variant-numeric:tabular-nums}
 .budget-table.editing .data-table th,.budget-table.editing .data-table td{font-size:12px}
 .budget-table.editing .work-package-inline-input,.budget-table.editing .work-package-duration-edit input{font-size:12px!important}

@@ -1140,9 +1140,12 @@ export const sapProjectIntegration = {
 				{ type: 'PSP0', table: '505', fields: { EngagementProjectServiceOrg: org } },
 				{ type: 'PSP0', table: '304', fields: { SalesOrganization: String(salesOrganization ?? '').trim() } },
 			]
+			const orderedConditions = row.type === 'service' && !onlyTable507
+				? [table507, ...conditions.filter(condition => condition.table !== '507')]
+				: conditions
 			const prioritizedMatches = []
-			for (let priority = 0; priority < conditions.length; priority += 1) {
-				const condition = conditions[priority]
+			for (let priority = 0; priority < orderedConditions.length; priority += 1) {
+				const condition = orderedConditions[priority]
 				const validityRecords = validityByMaterial.get(`${condition.type}:${material}`) || []
 				const matching = validityRecords.filter(record => {
 					const startDate = normalizeSapDate(record.ConditionValidityStartDate)
@@ -1227,7 +1230,7 @@ export const sapProjectIntegration = {
 		})
 	},
 
-	async saveDemandRevenueRate({ material, deliveryServiceOrg, customer, workPackage, workPackageStartDate, workPackageEndDate, rate, currency, unit }) {
+	async saveDemandRevenueRate({ material, deliveryServiceOrg, customer, workPackage, workPackageStartDate, workPackageEndDate, rate, currency, unit, perUnit = false }) {
 		const product = String(material || '').trim()
 		const org = String(deliveryServiceOrg || '').trim()
 		const customerCode = String(customer || '').trim()
@@ -1262,7 +1265,8 @@ export const sapProjectIntegration = {
 				const { conditionRecord } = existing
 				const existingCurrency = String(existing.currency || '').trim().toUpperCase()
 				if (!/^[A-Z]{3}$/.test(existingCurrency)) throw new Error('The existing table 507 record has no valid pricing currency.')
-				let existingCurrencyAmount = amount
+				const recordAmount = perUnit ? String(Number(amount) * existing.conditionQuantity) : amount
+				let existingCurrencyAmount = recordAmount
 				if (existingCurrency !== conditionCurrency) {
 					const [exchange] = await this.getCurrencyExchangeRates({
 						targetCurrency: conditionCurrency,
@@ -1270,8 +1274,8 @@ export const sapProjectIntegration = {
 					})
 					if (!exchange) throw new Error(`The exchange rate for ${existingCurrency} to ${conditionCurrency} is unavailable.`)
 					const convertedAmount = exchange.quotation === 'indirect'
-						? Number(amount) * exchange.exchangeRate
-						: Number(amount) / exchange.exchangeRate
+						? Number(recordAmount) * exchange.exchangeRate
+						: Number(recordAmount) / exchange.exchangeRate
 					existingCurrencyAmount = convertedAmount.toFixed(10).replace(/\.?0+$/, '')
 				}
 				if (existing.rate === Number(existingCurrencyAmount)) {

@@ -473,12 +473,12 @@ export const projectService = {
 			method: 'PATCH',
 			body: JSON.stringify(payload),
 		}),
-	recalculateDemandRevenueRates: (payload: { projectId: string; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type']; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string }> }) =>
+	recalculateDemandRevenueRates: (payload: { projectId: string; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type'] | 'service'; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string }> }) =>
 		request<{ rates: DemandRevenueRate[] }>('/api/demands/revenue-rates', {
 			method: 'POST',
 			body: JSON.stringify(payload),
 		}),
-	saveDemandRevenueRate: (payload: { material: string; deliveryServiceOrg: string; customer: string; workPackage: string; workPackageStartDate?: string; workPackageEndDate?: string; rate: string; currency: string; unit?: string }) =>
+	saveDemandRevenueRate: (payload: { material: string; deliveryServiceOrg: string; customer: string; workPackage: string; workPackageStartDate?: string; workPackageEndDate?: string; rate: string; currency: string; unit?: string; perUnit?: boolean }) =>
 		request<{ action: 'created' | 'updated' | 'unchanged'; conditionRecord: string }>('/api/demands/revenue-rates', {
 			method: 'PATCH',
 			body: JSON.stringify(payload),
