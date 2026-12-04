@@ -951,23 +951,23 @@ body .project-submit-actions > button:disabled {
   transform: none;
 }
 
-/* Keep every searchable dropdown on the creation form compact and consistent. */
-body .project-section .glass-dropdown-panel {
+/* Share the creation form dropdown styling with the billing work package filter. */
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-panel {
   top: calc(100% + 4px);
   max-height: 230px;
   border-radius: 8px;
   box-shadow: 0 10px 22px rgba(24, 48, 85, 0.18);
 }
 
-body .project-section .glass-dropdown-panel.open-upwards {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-panel.open-upwards {
   top: auto;
 }
 
-body .project-section .glass-dropdown-search-wrap {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-search-wrap {
   padding: 7px;
 }
 
-body .project-section .glass-dropdown-search {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-search {
   box-sizing: border-box;
   height: 30px;
   min-height: 30px;
@@ -976,22 +976,22 @@ body .project-section .glass-dropdown-search {
   font-size: 0.76rem;
 }
 
-body .project-section .glass-dropdown-list {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-list {
   max-height: 180px;
 }
 
-body .project-section .glass-dropdown-option {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-option {
   min-height: 34px;
   padding: 6px 9px;
   gap: 7px;
   font-size: 0.78rem;
 }
 
-body .project-section .glass-dropdown-option-label {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-option-label {
   font-weight: 500;
 }
 
-body .project-section .glass-dropdown-option-check {
+body :is(.project-section, .billing-due-package-picker) .glass-dropdown-option-check {
   font-size: 14px;
 }
 

@@ -407,8 +407,10 @@ export const projectService = {
 			method: 'POST',
 			body: JSON.stringify(payload),
 		}),
-	updateBillingPlanItem: (payload: { projectId: string; salesOrderItem: string; billingPlanItem?: string; sapPlanUri?: string; billingPlanBillingDate: string; transactionCurrency: string; billingPlanItemDescription: string; billingPlanItemUsage?: string; billingPlanAmount: string; billingPlanServiceStartDate?: string; billingPlanServiceEndDate?: string }) =>
+	updateBillingPlanItem: (payload: { projectId: string; salesOrderItem: string; billingPlanItem?: string; sapPlanUri?: string; billingPlanBillingDate: string; transactionCurrency?: string; billingPlanItemDescription?: string; billingPlanItemUsage?: string; billingPlanAmount?: string; billingPlanServiceStartDate?: string; billingPlanServiceEndDate?: string }) =>
 		request<{ status: 'success'; message: string }>('/api/billing-plans', { method: 'PATCH', body: JSON.stringify(payload) }),
+	deleteBillingPlanItem: (payload: { projectId: string; salesOrderItem: string; billingPlanItem?: string; sapPlanUri?: string }) =>
+		request<{ ok: true }>('/api/billing-plans', { method: 'DELETE', body: JSON.stringify(payload) }),
 	saveBilling: (payload: { projectId: string; customerReference?: string; customerReferenceDate?: string; items: Array<{ salesOrderItem: string; workPackageIds?: string[]; amountToBill?: string; billingInstructions?: string; billingType?: CreateBillingPlanRequest['billingType'] }> }) =>
 		request<{ ok: true }>('/api/projects/billing', { method: 'PATCH', body: JSON.stringify(payload) }),
 	deleteBillingItem: (projectId: string, salesOrderItem: string) =>

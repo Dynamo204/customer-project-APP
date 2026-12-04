@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useId, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createPortal } from 'react-dom'
 import * as XLSX from 'xlsx-js-style'
 import type { DialogState } from '../components/dialogs/Dialog'
@@ -2246,23 +2246,89 @@ function BillingItemDetails({ projectId, contract, index, projectCurrency, editi
 
 function BillingDueDates({ projectId, projectCurrency, active, editing }: { projectId: string; projectCurrency: string; active: boolean; editing: boolean }) {
   const { data, error, loading } = useProjectBilling(projectId, true)
-  const [contractTypeFilter, setContractTypeFilter] = useState('')
+  const [workPackageSearch, setWorkPackageSearch] = useState('')
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false)
+  const suggestionsId = useId()
   if (loading) return <div className="card empty sap-tab-loading" role="status" aria-live="polite"><span className="sap-loading-dots" aria-hidden="true"><i /><i /><i /></span><span>Loading billing due dates from SAP...</span></div>
   if (error) return <div className="card work-package-load-error">{error}</div>
   const contracts = data?.contracts || []
-  const billingTypeOptions = [{ value: 'fixed', label: 'Fixed Price' }, { value: 'timeAndExpenses', label: 'Time and Expenses' }, { value: 'periodic', label: 'Periodic Service' }, { value: 'usageBased', label: 'Usage Based' }]
-  const normalizedBillingType = (value: string) => { const text = value.trim().toLowerCase(); if (text.includes('time') || text.includes('t&m') || text.includes('expense')) return 'timeAndExpenses'; if (text.includes('period')) return 'periodic'; if (text.includes('usage')) return 'usageBased'; if (text.includes('fixed')) return 'fixed'; return text }
-  const filteredContracts = contractTypeFilter ? contracts.filter(contract => normalizedBillingType(contract.contractType) === contractTypeFilter) : contracts
-  const downloadFilteredTemplate = () => {
+  const query = workPackageSearch.trim().toLowerCase()
+  const workPackageLabel = ({ name, id }: BillingContract['workPackages'][number]) => name && id ? `${name} (${id})` : name || id
+  const labels = [...new Set(contracts.flatMap(contract => contract.workPackages.map(workPackageLabel)))].filter(Boolean)
+  const suggestions = labels.filter(label => label.toLowerCase().includes(query))
+  const sections = contracts.map(contract => ({
+    contract,
+    matches: !query || contract.workPackages.some(workPackage => workPackageLabel(workPackage).toLowerCase().includes(query)),
+  }))
+  const downloadTemplate = () => {
     const headers = ['Contract Line ID', 'Contract Type', 'Work Package ID', 'Work Package Name', 'Billing Due Date', 'Item Usage', 'Note', 'Amount', 'Currency', 'Service Start', 'Service End']
-    const templateRows = filteredContracts.flatMap(contract => {
+    const templateRows = contracts.flatMap(contract => {
       const packages = contract.workPackages.length ? contract.workPackages : [{ id: '', name: '' }]
       return packages.map(workPackage => [contract.id, contract.contractType, workPackage.id, workPackage.name, '', '', '', '', projectCurrency, '', ''])
     })
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...templateRows]); sheet['!cols'] = [18, 22, 20, 34, 18, 18, 28, 16, 12, 18, 18].map(wch => ({ wch }))
-    const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, 'Billing Due Dates'); XLSX.writeFile(book, `${contractTypeFilter || 'all'}-billing-due-dates-template.xlsx`)
+    const book = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(book, sheet, 'Billing Due Dates'); XLSX.writeFile(book, 'all-billing-due-dates-template.xlsx')
   }
-  return <div className="billing-due-date-view"><div className="billing-due-bulk-toolbar"><div><strong>Bulk Billing Plan Dates</strong></div><div className="billing-due-bulk-controls"><select value={contractTypeFilter} onChange={event => setContractTypeFilter(event.target.value)} aria-label="Filter billing sections by contract type"><option value="">Select</option>{billingTypeOptions.map(type => <option value={type.value} key={type.value}>{type.label}</option>)}</select><button type="button" onClick={downloadFilteredTemplate} disabled={!filteredContracts.length}>Download Excel Template</button></div></div>{filteredContracts.length ? filteredContracts.map((contract, index) => <BillingContractDueDates key={contract.id} projectId={projectId} contract={contract} index={index} projectCurrency={projectCurrency} active={active} editing={editing} />) : <div className="card empty">No billing sections match the selected contract type.</div>}</div>
+  return <div className="billing-due-date-view">
+    <div className="billing-due-bulk-toolbar">
+      <div className="billing-due-bulk-heading">
+        <strong>Bulk Billing Plan Dates</strong>
+        <div
+          className="billing-due-package-picker"
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setSuggestionsOpen(false)
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && suggestionsOpen) {
+              event.preventDefault()
+              event.currentTarget.querySelector('input')?.focus()
+              setSuggestionsOpen(false)
+            }
+          }}
+        >
+          <input
+            type="search"
+            className="glass-dropdown-search"
+            aria-label="Search work packages by name or ID"
+            aria-controls={suggestionsOpen ? suggestionsId : undefined}
+            autoComplete="off"
+            placeholder="Search by name or ID"
+            value={workPackageSearch}
+            onFocus={() => setSuggestionsOpen(true)}
+            onClick={() => setSuggestionsOpen(true)}
+            onChange={event => {
+              setWorkPackageSearch(event.target.value)
+              setSuggestionsOpen(true)
+            }}
+          />
+          {suggestionsOpen && <div id={suggestionsId} className="glass-dropdown-panel" role="group" aria-label="Matching work packages">
+            <div className="glass-dropdown-list">
+              {suggestions.map(label => <button
+                key={label}
+                type="button"
+                className="glass-dropdown-option"
+                onClick={event => {
+                  setWorkPackageSearch(label)
+                  event.currentTarget.closest('.billing-due-package-picker')?.querySelector('input')?.focus()
+                  setSuggestionsOpen(false)
+                }}
+              ><span className="glass-dropdown-option-label">{label}</span></button>)}
+              {!suggestions.length && <div className="glass-dropdown-empty" role="status">No matching work packages</div>}
+            </div>
+          </div>}
+        </div>
+      </div>
+      <div className="billing-due-bulk-controls">
+        <button type="button" onClick={downloadTemplate} disabled={!contracts.length}>Download Excel Template</button>
+      </div>
+    </div>
+    {sections.map(({ contract, matches }, index) => <div key={contract.id} hidden={!matches}>
+      <BillingContractDueDates projectId={projectId} contract={contract} index={index} projectCurrency={projectCurrency} active={active} editing={editing} />
+    </div>)}
+    {!sections.some(section => section.matches) && <div className="card empty" role="status">
+      {contracts.length ? 'No work packages match your search.' : 'No billing sections are available.'}
+    </div>}
+  </div>
 }
 
 type DueDateDraft = { billingType: CreateBillingPlanRequest['billingType']; date: string; itemUsage: string; note: string; amount: string; serviceStart: string; serviceEnd: string }
@@ -2277,6 +2343,10 @@ function isProcessedBillingDueDate(row: DueDateRow) {
 
 function draftDueDateRows(dates: BillingContract['dueDates'], contractType: string): DueDateRow[] {
   return dates.map((date, index) => ({ ...date, draftId: `draft-${index}`, billingType: billingTypeFor(contractType) }))
+}
+
+function savedDueDateKey(row: BillingContract['dueDates'][number]) {
+  return (row.billingPlanItem || row.sapPlanUri || '').trim()
 }
 
 function BillingContractDueDates({ projectId, contract, index, projectCurrency, active = true, editing = false, showDueDateCount = false, onDraftDueDatesChange }: { onDraftDueDatesChange?: Dispatch<SetStateAction<DueDateRow[]>>; projectId: string; contract: BillingContract; index: number; projectCurrency: string; active?: boolean; editing?: boolean; showDueDateCount?: boolean }) {
@@ -2333,30 +2403,42 @@ function BillingContractDueDates({ projectId, contract, index, projectCurrency, 
     const onSave = (event: Event) => {
       const detail = (event as CustomEvent<WorkspaceSaveRequest>).detail
       const existingRows = rows.filter(row => !row.draftId)
-      const existingRowsChanged = JSON.stringify(existingRows) !== JSON.stringify(savedRows)
-      const existingRowsRemoved = existingRows.length < savedRows.length
-      const changedRows = rows.flatMap((row, rowIndex) => {
-        if (row.draftId || !savedRows[rowIndex]) return []
+      const currentKeys = new Set(existingRows.map(savedDueDateKey))
+      const removedRows = savedRows.filter(row => savedDueDateKey(row) && !currentKeys.has(savedDueDateKey(row)))
+      const removedKeys = new Set(removedRows.map(savedDueDateKey))
+      const remainingSavedRows = savedRows.filter(row => !removedKeys.has(savedDueDateKey(row)))
+      const savedByKey = new Map(remainingSavedRows.filter(savedDueDateKey).map(row => [savedDueDateKey(row), row]))
+      const changedRows = existingRows.flatMap((row, index) => {
+        const key = savedDueDateKey(row)
+        const original = key ? savedByKey.get(key) : remainingSavedRows[index]
+        if (!original) return []
         const fields = (value: typeof row) => JSON.stringify([value.date, value.itemUsage, value.note, value.amount, value.serviceStart, value.serviceEnd])
-        return fields(row) !== fields(savedRows[rowIndex]) ? [{ row, rowIndex }] : []
+        return fields(row) !== fields(original) ? [{ row, original }] : []
       })
       detail?.register(async () => {
-        for (const { row, rowIndex } of changedRows) {
+        for (const { row, original } of changedRows) {
           await projectService.updateBillingPlanItem({
             projectId,
             salesOrderItem: contract.id,
             billingPlanItem: row.billingPlanItem || '',
             sapPlanUri: row.sapPlanUri || '',
             billingPlanBillingDate: dateInputValue(row.date),
-            transactionCurrency: row.currency || projectCurrency,
-            billingPlanItemDescription: row.note || '',
-            ...(row.itemUsage !== savedRows[rowIndex].itemUsage ? { billingPlanItemUsage: row.itemUsage } : {}),
-            billingPlanAmount: row.amount || '0',
-            billingPlanServiceStartDate: dateInputValue(row.serviceStart || ''),
-            billingPlanServiceEndDate: dateInputValue(row.serviceEnd || ''),
+            ...(row.note !== original.note ? { billingPlanItemDescription: row.note || '' } : {}),
+            ...(row.itemUsage !== original.itemUsage ? { billingPlanItemUsage: row.itemUsage } : {}),
+            ...(row.amount !== original.amount ? { billingPlanAmount: row.amount || '0', transactionCurrency: row.currency || projectCurrency } : {}),
+            ...(row.serviceStart !== original.serviceStart ? { billingPlanServiceStartDate: dateInputValue(row.serviceStart || '') } : {}),
+            ...(row.serviceEnd !== original.serviceEnd ? { billingPlanServiceEndDate: dateInputValue(row.serviceEnd || '') } : {}),
           })
-          const savedRow = { ...row }
-          setSavedRows(current => current.map((item, itemIndex) => itemIndex === rowIndex ? savedRow : item))
+          setSavedRows(current => current.map(item => savedDueDateKey(item) === savedDueDateKey(row) ? { ...row } : item))
+        }
+        for (const row of removedRows) {
+          await projectService.deleteBillingPlanItem({
+            projectId,
+            salesOrderItem: contract.id,
+            billingPlanItem: row.billingPlanItem,
+            sapPlanUri: row.sapPlanUri,
+          })
+          setSavedRows(current => current.filter(item => savedDueDateKey(item) !== savedDueDateKey(row)))
         }
         for (const pending of pendingDueDates) {
           const row = rows.find(item => item.draftId === pending.id)
@@ -2373,18 +2455,19 @@ function BillingContractDueDates({ projectId, contract, index, projectCurrency, 
           setRows(current => current.map(row => row.draftId === pending.id ? savedRow : row))
           setSavedRows(current => [...current, savedRow])
         }
-        if (changedRows.length || pendingDueDates.length) {
+        if (changedRows.length || removedRows.length || pendingDueDates.length) {
           const billing = await projectService.getBilling(projectId).catch(() => null)
           const refreshed = billing?.contracts.find(item => item.id === contract.id)
-          const committedRows = refreshed && refreshed.dueDates.length >= rows.length
-            ? refreshed.dueDates.map(row => ({ ...row, currency: projectCurrency, billingType: billingTypeFor(contract.contractType) }))
+          const refreshedRows = refreshed?.dueDates.filter(row => !removedKeys.has(savedDueDateKey(row)))
+          const committedRows = refreshedRows && refreshedRows.length >= rows.length
+            ? refreshedRows.map(row => ({ ...row, currency: projectCurrency, billingType: billingTypeFor(contract.contractType) }))
             : rows.map(row => ({ ...row, draftId: undefined }))
           setRows(committedRows)
           setSavedRows(committedRows)
           window.dispatchEvent(new CustomEvent<BillingPlanItemUpdated>('billing-plan-item-updated', { detail: { projectId, contractId: contract.id, dueDates: committedRows } }))
         }
-        return changedRows.length > 0 || pendingDueDates.length > 0
-      }, () => existingRowsRemoved ? 'Existing billing due dates cannot be removed yet.' : existingRowsChanged && changedRows.some(({ row }) => !row.billingPlanItem && !row.sapPlanUri) ? 'Unable to update a due date because SAP did not return its billing plan item key. Reload the billing details and try again.' : rows.some(row => !isProcessedBillingDueDate(row) && !dateInputValue(row.date)) ? 'Enter a billing due date for each edited row.' : null)
+        return changedRows.length > 0 || removedRows.length > 0 || pendingDueDates.length > 0
+      }, () => changedRows.some(({ row }) => !savedDueDateKey(row)) ? 'Unable to update a due date because SAP did not return its billing plan item key. Reload the billing details and try again.' : rows.some(row => !isProcessedBillingDueDate(row) && !dateInputValue(row.date)) ? 'Enter a billing due date for each edited row.' : null)
     }
     window.addEventListener('workspace-save-request', onSave)
     return () => window.removeEventListener('workspace-save-request', onSave)
@@ -2392,6 +2475,10 @@ function BillingContractDueDates({ projectId, contract, index, projectCurrency, 
   const removeDueRow = (rowIndex: number) => {
     const row = rows[rowIndex]
     if (!active || !editingDueDates || !row || isProcessedBillingDueDate(row)) return
+    if (!isDraft && !row.draftId && !savedDueDateKey(row)) {
+      setFeedback('Unable to remove this due date because SAP did not return its billing plan item key.')
+      return
+    }
     if (row.draftId) setPendingDueDates(current => current.filter(item => item.id !== row.draftId))
     setRows(current => current.filter((_, itemIndex) => itemIndex !== rowIndex))
     setSelected(current => current === rowIndex ? null : current != null && current > rowIndex ? current - 1 : current)
@@ -2427,6 +2514,10 @@ function BillingContractDueDates({ projectId, contract, index, projectCurrency, 
     }
     return ['', '', '', 'billing-due-status-heading', 'billing-due-amount-heading', '', '']
   }
+  const billingCurrency = contract.currency || projectCurrency
+  const billingType = billingTypeFor(contract.contractType)
+  const showPlanTotals = billingType !== 'usageBased' && billingType !== 'timeAndMaterials'
+  const billingPlanAmount = rows.reduce((total, row) => total + numeric(row.amount), 0)
   const sortedDueDates = rows
     .map((row, index) => ({ row, index, date: dateInputValue(row.date) || '9999-99-99' }))
     .sort((left, right) => left.date.localeCompare(right.date))
@@ -2490,7 +2581,22 @@ function BillingContractDueDates({ projectId, contract, index, projectCurrency, 
   const openCreate = () => { window.dispatchEvent(new Event('billing-request-edit')); if (isDraft ? !contractType : !workPackageId) { setFeedback(isDraft ? 'Select a contract type in Billing first.' : 'This contract has no work package to bill.'); return }; const id = `due-${Date.now()}-${Math.random().toString(36).slice(2)}`; const newDraft: DueDateDraft = emptyDueDateDraft(); if (!isDraft) setPendingDueDates(current => [...current, { id, draft: newDraft }]); setRows(current => [...current, { date: '', itemUsage: '', note: '', processingStatus: 'Open', amount: '0', currency: projectCurrency, serviceStart: '', serviceEnd: '', draftId: id, billingType: 'fixed' }]) }
   const openCopy = () => { if (selected == null || !rows[selected]) return; window.dispatchEvent(new Event('billing-request-edit')); const row = rows[selected]; const id = `due-${Date.now()}-${Math.random().toString(36).slice(2)}`; const newDraft: DueDateDraft = { billingType: row.serviceStart || row.serviceEnd ? 'periodic' : 'fixed', date: dateInputValue(row.date), itemUsage: row.itemUsage || '', note: row.note || '', amount: row.amount || '', serviceStart: dateInputValue(row.serviceStart), serviceEnd: dateInputValue(row.serviceEnd) }; if (!isDraft) setPendingDueDates(current => [...current, { id, draft: newDraft }]); setRows(current => [...current, { date: newDraft.date, itemUsage: newDraft.itemUsage, note: newDraft.note, processingStatus: 'Open', amount: newDraft.amount || '0', currency: projectCurrency, serviceStart: newDraft.serviceStart, serviceEnd: newDraft.serviceEnd, draftId: id, billingType: newDraft.billingType }]) }
   const bulkUpload = async (file?: File) => { if (!file) return; setWorking(true); setFeedback(''); try { const book = XLSX.read(await file.arrayBuffer(), { type: 'array' }); const values = XLSX.utils.sheet_to_json<Array<string | number>>(book.Sheets[book.SheetNames[0]], { header: 1, defval: '' }); const drafts = values.slice(1).filter(row => row.some(value => String(value).trim())).map(row => ({ date: String(row[0] || ''), itemUsage: String(row[1] || ''), note: String(row[2] || ''), amount: String(row[3] || ''), serviceStart: String(row[4] || ''), serviceEnd: String(row[5] || ''), billingType: (['fixed', 'timeAndMaterials', 'periodic', 'usageBased'].includes(String(row[6])) ? String(row[6]) : 'fixed') as DueDateDraft['billingType'] })); if (drafts.some(item => !item.date || !workPackageId)) throw new Error(!workPackageId ? 'This contract has no work package to bill.' : 'Every billing due date needs a date.'); const pending = drafts.map(item => ({ id: `due-${Date.now()}-${Math.random().toString(36).slice(2)}`, draft: item })); setPendingDueDates(current => [...current, ...pending]); setRows(current => [...current, ...pending.map(({ id, draft: item }) => ({ date: item.date, itemUsage: item.itemUsage, note: item.note, processingStatus: 'Open', amount: item.amount || '0', currency: projectCurrency, serviceStart: item.serviceStart, serviceEnd: item.serviceEnd, draftId: id, billingType: item.billingType }))]); setBulkOpen(false); setFeedback(`${drafts.length} due date(s) added to the edit session. Save the project to send them to SAP.`) } catch (reason) { setFeedback(reason instanceof Error ? reason.message : reason instanceof ApiError ? reason.message : 'Unable to process the billing-plan spreadsheet.') } finally { setWorking(false) } }
-  return <section className={`billing-contract-section${editingDueDates && active ? ' editing-due-dates' : ''}`}><div className="billing-contract-heading"><h3>{showDueDateCount ? `Billing Due Dates (${rows.length})` : <>{index + 1}. &nbsp;{billingWorkPackages(contract.workPackages)} <span>{contract.contractType}</span></>}</h3>{editingDueDates && <div className="billing-due-actions"><button type="button" onClick={openCopy} disabled={selected == null}><b aria-hidden="true">⧰</b>Copy</button><button type="button" className="create" onClick={openCreate}><b aria-hidden="true">＋</b>Create</button></div>}</div><DataTable headers={getTableHeaders()} headerClassNames={getHeaderClassNames()}>{rows.length ? sortedDueDates.map(({ row, index }) => renderRow(row, index)) : <tr><td colSpan={getTableHeaders().length} className="sap-empty-row-cell">{isDraft ? 'No billing due dates added.' : 'No billing due dates were returned for this contract.'}</td></tr>}</DataTable>{feedback && <p className="billing-action-feedback">{feedback}</p>}{bulkOpen && <div className="work-package-modal-backdrop"><div className="work-package-modal billing-due-modal"><div className="work-package-modal-header"><div><p className="work-package-step">Billing plan items</p><h2>Bulk upload due dates</h2></div><button className="text-button" onClick={() => setBulkOpen(false)}>Close</button></div><p className="bulk-upload-note">Upload Excel columns: Billing Due Date, Item Usage, Note, Amount, Service Start, Service End, Billing Type.</p><div className="bulk-upload-actions"><label className="primary">Choose Excel File<input type="file" accept=".xlsx,.xls" disabled={working} onChange={event => bulkUpload(event.target.files?.[0])} /></label></div>{feedback && <p className="billing-action-feedback">{feedback}</p>}<div className="form-actions"><button className="secondary" onClick={() => setBulkOpen(false)} disabled={working}>Cancel</button></div></div></div>}</section>
+  return <section className={`billing-contract-section${editingDueDates && active ? ' editing-due-dates' : ''}`}><div className="billing-contract-heading"><div className="billing-contract-summary">
+    <h3>{showDueDateCount ? `Billing Due Dates (${rows.length})` : <>
+      <span className="billing-contract-type">{contract.contractType}</span>{index + 1}. &nbsp;
+      {contract.workPackages.filter(({ name, id }) => name || id).map(({ name, id }, packageIndex) => (
+        <span key={id || packageIndex}>{packageIndex > 0 && ', '}{name}{id && <span className="billing-contract-package-id">{name ? ` (${id})` : id}</span>}</span>
+      ))}
+      {!contract.workPackages.some(({ name, id }) => name || id) && '-'}
+    </>}</h3>
+    {!showDueDateCount && <div className={`billing-contract-amounts${showPlanTotals ? '' : ' single-amount'}`}>
+      <div className="billing-contract-amount">Amount to Be Billed: <span className="billing-contract-amount-value">{billingMoney(contract.amountToBill, billingCurrency)}</span></div>
+      {showPlanTotals && <>
+        <div className="billing-contract-amount">Billing Plan Amount: <span className="billing-contract-amount-value">{billingMoney(billingPlanAmount, billingCurrency)}</span></div>
+        <div className="billing-contract-amount">Remaining Amount: <span className="billing-contract-amount-value">{billingMoney(numeric(contract.amountToBill) - billingPlanAmount, billingCurrency)}</span></div>
+      </>}
+    </div>}
+  </div>{editingDueDates && <div className="billing-due-actions"><button type="button" onClick={openCopy} disabled={selected == null}><b aria-hidden="true">⧰</b>Copy</button><button type="button" className="create" onClick={openCreate}><b aria-hidden="true">＋</b>Create</button></div>}</div><DataTable headers={getTableHeaders()} headerClassNames={getHeaderClassNames()}>{rows.length ? sortedDueDates.map(({ row, index }) => renderRow(row, index)) : <tr><td colSpan={getTableHeaders().length} className="sap-empty-row-cell">{isDraft ? 'No billing due dates added.' : 'No billing due dates were returned for this contract.'}</td></tr>}</DataTable>{feedback && <p className="billing-action-feedback">{feedback}</p>}{bulkOpen && <div className="work-package-modal-backdrop"><div className="work-package-modal billing-due-modal"><div className="work-package-modal-header"><div><p className="work-package-step">Billing plan items</p><h2>Bulk upload due dates</h2></div><button className="text-button" onClick={() => setBulkOpen(false)}>Close</button></div><p className="bulk-upload-note">Upload Excel columns: Billing Due Date, Item Usage, Note, Amount, Service Start, Service End, Billing Type.</p><div className="bulk-upload-actions"><label className="primary">Choose Excel File<input type="file" accept=".xlsx,.xls" disabled={working} onChange={event => bulkUpload(event.target.files?.[0])} /></label></div>{feedback && <p className="billing-action-feedback">{feedback}</p>}<div className="form-actions"><button className="secondary" onClick={() => setBulkOpen(false)} disabled={working}>Cancel</button></div></div></div>}</section>
 }
 export function Approvals({ onMessage, responsibilities }: { onMessage: (state: DialogState) => void; responsibilities: ProjectWorkspaceResponse['responsibilities'] }) {
   const approvalRows = responsibilities

@@ -20,6 +20,7 @@ import {
 	createProjectBillingPlan,
 	updateProjectBillingPlan,
 	deleteProjectBillingItemRequest,
+	deleteBillingPlanItemRequest,
 	getProjectBillingDetails,
 	saveProjectBillingRequest,
 	getProjectWorkforce,
@@ -178,6 +179,9 @@ export async function routeRequest(request, response) {
 	}
 	if (request.method === 'PATCH' && pathname === '/api/billing-plans') {
 		return updateProjectBillingPlan(request, response, send)
+	}
+	if (request.method === 'DELETE' && pathname === '/api/billing-plans') {
+		return deleteBillingPlanItemRequest(request, response, send)
 	}
 
 	const billingItemDeleteMatch = pathname.match(/^\/api\/projects\/([^/]+)\/billing-items\/([^/]+)$/)
