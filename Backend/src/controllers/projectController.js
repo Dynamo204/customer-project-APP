@@ -18,6 +18,7 @@ import {
 	updateDemand,
 	createBillingPlan,
 	updateBillingPlanItem,
+	deleteBillingPlanItem,
 	deleteProjectBillingItem,
 	saveProjectBilling,
 	getProjectBilling,
@@ -542,6 +543,16 @@ export async function updateProjectBillingPlan(request, response, send) {
 	} catch (error) {
 		logDetailedError('Billing plan item update failed', error)
 		return send(response, error?.code === 'invalid-json' ? 400 : 502, { message: error?.message || 'Unable to update the billing plan item in SAP.' })
+	}
+}
+
+export async function deleteBillingPlanItemRequest(request, response, send) {
+	try {
+		const payload = await readJsonBody(request)
+		return send(response, 200, await deleteBillingPlanItem(payload || {}))
+	} catch (error) {
+		logDetailedError('Billing due date deletion failed', error)
+		return send(response, error?.code === 'invalid-json' ? 400 : 502, { message: error?.message || 'Unable to delete the billing due date in SAP.' })
 	}
 }
 

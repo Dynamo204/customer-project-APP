@@ -2051,6 +2051,16 @@ export const sapProjectIntegration = {
 		return { ok: true }
 	},
 
+	async deleteCustomerProjectBillingPlanItem({ projectId, salesOrderItem, billingPlanItem }) {
+		const endpoint = `${CUSTOMER_PROJECT_BILLING_PLAN_ITEM_URL}(CustomerProject='${toSafeODataString(projectId)}',SalesOrderItem='${toSafeODataString(salesOrderItem)}',BillingPlanItem='${toSafeODataString(billingPlanItem)}')`
+		try {
+			await deleteFromOData(endpoint)
+		} catch (error) {
+			if (error?.details?.method !== 'DELETE' || error.details.status !== 404) throw error
+		}
+		return { ok: true }
+	},
+
 	async createWorkPackage(workPackagePayload) {
 		const payload = await postToOData(WORK_PACKAGE_SET_URL, workPackagePayload)
 		const data = normalizeODataEntity(payload)

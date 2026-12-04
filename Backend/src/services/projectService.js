@@ -1094,9 +1094,13 @@ export async function updateBillingPlanItem(payload) {
 	if (!billingDate) throw new Error('Billing due date is required.')
 	const plan = {
 		BillingPlanBillingDate: toSapDateTime(billingDate),
-		TransactionCurrency: String(payload.transactionCurrency || 'INR'),
-		BillingPlanItemDescription: String(payload.billingPlanItemDescription || ''),
-		BillingPlanAmount: String(payload.billingPlanAmount ?? '0'),
+	}
+	if (payload.billingPlanAmount !== undefined) {
+		plan.BillingPlanAmount = String(payload.billingPlanAmount ?? '0')
+		plan.TransactionCurrency = String(payload.transactionCurrency || 'INR')
+	}
+	if (payload.billingPlanItemDescription !== undefined) {
+		plan.BillingPlanItemDescription = String(payload.billingPlanItemDescription || '')
 	}
 	if (payload.billingPlanItemUsage !== undefined) {
 		plan.BillingPlanItemUsage = normalizeBillingPlanItemUsage(payload.billingPlanItemUsage)
@@ -1107,6 +1111,16 @@ export async function updateBillingPlanItem(payload) {
 	if (serviceEndDate) plan.BillingPlanServiceEndDate = toSapDateTime(serviceEndDate)
 	await sapProjectIntegration.updateCustomerProjectBillingPlanItem({ projectId, salesOrderItem, billingPlanItem, plan })
 	return { status: 'success', message: 'Billing due date updated successfully.' }
+}
+
+export async function deleteBillingPlanItem(payload) {
+	const projectId = String(payload.projectId || '').trim()
+	const salesOrderItem = String(payload.salesOrderItem || '').trim()
+	const billingPlanItem = String(payload.billingPlanItem || getBillingPlanItemKey(payload.sapPlanUri) || '').trim()
+	if (!projectId || !salesOrderItem || !billingPlanItem) {
+		throw new Error('Project, sales order item, and billing plan item are required to delete a billing due date.')
+	}
+	return sapProjectIntegration.deleteCustomerProjectBillingPlanItem({ projectId, salesOrderItem, billingPlanItem })
 }
 
 export async function deleteProjectBillingItem(projectId, salesOrderItem) {
