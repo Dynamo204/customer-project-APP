@@ -107,7 +107,7 @@ export type WorkforcePerson = {
 	sbuName?: string
 }
 
-export type ProjectFormPayload = {
+type CustomerProjectFields = {
 	YY1_ContractingCompan_Cpr: string
 	YY1_ProjectNature_Cpr: string
 	YY1_Billability1_Cpr: string
@@ -115,12 +115,6 @@ export type ProjectFormPayload = {
 	YY1_OvertimeAllowed_Cpr: string
 	YY1_ProjectBillableDai_Cpr: string
 	YY1_SOWStatus_Cpr: string
-	ProjectID?: string
-	ProjectName: string
-	ProjectDesc: string
-	CostCenter: string
-	ProfitCenter: string
-	OrgID: string
 	YY1_CustomerGroupName_Cpr: string
 	YY1_CustomerGroupName_CprT?: string
 	Customer: string
@@ -129,12 +123,22 @@ export type ProjectFormPayload = {
 	YY1_Paymentterms_Cpr: string
 	YY1_ProjectCategory_Cpr: string
 	YY1_TypeofProject_Cpr: string
+}
+
+export type ProjectFormPayload = {
+	YY1_BUName_Cpr: string
+	ProjectID?: string
+	ProjectName: string
+	ProjectDesc: string
+	CostCenter: string
+	ProfitCenter: string
+	OrgID: string
 	Currency: string
 	StartDate: string
 	EndDate: string
 	ProjectStage: string
 	ProjManagerExtId?: string
-}
+} & (CustomerProjectFields | { ProjectCategory: 'I' })
 
 export type CreateProjectRequest = {
 	project: ProjectFormPayload
@@ -154,6 +158,7 @@ export type CreateProjectResponse = {
 	message: string
 	projectId: string
 	failedResponsibilities?: ResponsibilityFailure[]
+	buNameWarning?: string
 	workItemWarning?: string
 }
 
@@ -346,17 +351,32 @@ export type ProjectServicePrice = {
 }
 
 export type ProjectWorkspaceResponse = {
-	project: { id: string; name: string; customer: string; manager: string; status: string; stage: string; startDate: string; endDate: string; billability: string; description: string; blockedFunctions: string; category: string; contractingCompanyCode: string; projectNature: string; typeOfProject: string; costCenter: string; profitCenter: string; buName: string; orgId: string; currency: string; customerCode: string; customerGroup: string; projectManagerExternalId: string; expenseBookingAllowed: string; overtimeAllowed: string; projectBillableDailyHours: string; sowStatus: string; paymentTerms: string; endCustomer: string; publicProject: string; confidential: string; useProjectBilling: string; restrictTimePosting: string; plannedEffort: string; plannedCost: string; plannedRevenue: string; revenueSold: string; marginSold: string }
+	project: { id: string; name: string; customer: string; manager: string; status: string; stage: string; startDate: string; endDate: string; billability: string; description: string; blockedFunctions: string; projectCategoryCode?: string; category: string; contractingCompanyCode: string; projectNature: string; typeOfProject: string; costCenter: string; profitCenter: string; buName: string; orgId: string; currency: string; customerCode: string; customerGroup: string; projectManagerExternalId: string; expenseBookingAllowed: string; overtimeAllowed: string; projectBillableDailyHours: string; sowStatus: string; paymentTerms: string; endCustomer: string; publicProject: string; confidential: string; useProjectBilling: string; restrictTimePosting: string; plannedEffort: string; plannedCost: string; plannedRevenue: string; revenueSold: string; marginSold: string }
 	workPackages: Array<{ id: string; wbsElementExternalID?: string; name: string; description: string; type: string; startDate: string; endDate: string; unitId: string; unitQuantity: string }>
 	responsibilities: Array<{ roleId: string; roleName: string; workerId: string; workerName: string; email: string }>
 }
+export function isInternalProject(project: ProjectWorkspaceResponse['project']) {
+  const category = (project.projectCategoryCode || project.category || '').trim().toUpperCase()
+  return category === 'I' || category === 'INTERNAL PROJECT'
+}
+
 export type ProjectListItem = { id: string; name: string; customer: string; manager: string; salesOrder: string; serviceOrganization: string; stage: string; billability: string; currency: string; projectNature: string; projectType: string; startDate: string; endDate: string; changedOn: string; contractingCompanyCode: string; costCenter: string; currentStage: string; customerGroupName: string; profitCenter: string; solutionOrderItem: string }
 export type ApprovalLevel = { level: number; roleId: string; roleName: string; businessPartnerId: string; businessPartnerName: string; email: string; status: 'pending' | 'not_started' | 'approved' | 'rejected' }
 export type ApprovalWorkflow = { projectId: string; levels: ApprovalLevel[]; completed: boolean; rejected: boolean; currentLevel: number | null; currentStage: string; userLevel: number; userState: 'action_required' | 'waiting_on_earlier_level' | 'already_approved' | 'already_rejected' | 'fully_approved' | 'workflow_rejected'; canAct: boolean; history: Array<{ level: number; action: string; comment: string; actedAt: string; actor: string }> }
 export type ApprovalInboxItem = { project: ProjectListItem; approval: ApprovalWorkflow }
 
+let freshMasterDataRequest: Promise<ProjectMasterData> | undefined
+
+const pendingBillingRequests = new Map<string, Promise<ProjectBillingResponse>>()
+
 export const projectService = {
-	getMasterData: () => request<ProjectMasterData>('/api/projects/master-data'),
+	getDemandOptions: (type: 'team' | 'additional') => request<Option[]>(`/api/projects/demand-options?type=${type}`),
+	getMasterData: (fresh = false) => {
+		if (!fresh) return request<ProjectMasterData>('/api/projects/master-data')
+		freshMasterDataRequest ??= request<ProjectMasterData>('/api/projects/master-data?fresh=true')
+			.finally(() => { freshMasterDataRequest = undefined })
+		return freshMasterDataRequest
+	},
 	getCustomers: (params: {
 		customerGroup: string
 		costCenter?: string
@@ -376,10 +396,18 @@ export const projectService = {
 		includeSbu ? '/api/projects/workforce?includeSbu=true' : '/api/projects/workforce',
 	),
 	getWorkspace: (projectId: string) => request<ProjectWorkspaceResponse>(`/api/projects/workspace?projectId=${encodeURIComponent(projectId)}`),
-	getBilling: (projectId: string) => request<ProjectBillingResponse>(`/api/projects/billing?projectId=${encodeURIComponent(projectId)}`),
+	getBilling: (projectId: string, sharePending = false) => {
+		if (!sharePending) return request<ProjectBillingResponse>(`/api/projects/billing?projectId=${encodeURIComponent(projectId)}`)
+		const pending = pendingBillingRequests.get(projectId)
+		if (pending) return pending
+		const result = request<ProjectBillingResponse>(`/api/projects/billing?projectId=${encodeURIComponent(projectId)}`)
+			.finally(() => { pendingBillingRequests.delete(projectId) })
+		pendingBillingRequests.set(projectId, result)
+		return result
+	},
 	getProjectServicePrices: (projectId: string, salesOrganization: string) => request<{ prices: ProjectServicePrice[] }>(`/api/projects/service-prices?projectId=${encodeURIComponent(projectId)}&salesOrganization=${encodeURIComponent(salesOrganization)}`),
 	updateProjectServicePrice: (payload: { projectId: string; material: string; rate: string; currency: string; unit: string; validityStartDate: string; validityEndDate: string }) => request<{ status: 'success'; action: 'updated' | 'created'; conditionRecord: string }>(`/api/projects/service-prices`, { method: 'PATCH', body: JSON.stringify(payload) }),
-	getRecentProjects: () => request<{ projects: ProjectListItem[] }>('/api/projects/recent'),
+	getRecentProjects: (summary = false) => request<{ projects: ProjectListItem[] }>(summary ? '/api/projects/recent?summary=true' : '/api/projects/recent'),
 	getApprovals: () => request<{ inProgress: ApprovalInboxItem[]; approved: ApprovalInboxItem[] }>('/api/approvals', { headers: currentUserHeaders() }),
 	getApproval: (projectId: string) => request<{ workspace: ProjectWorkspaceResponse; approval: ApprovalWorkflow }>(`/api/approvals/${encodeURIComponent(projectId)}`, { headers: currentUserHeaders() }),
 	actOnApproval: (projectId: string, action: 'approve' | 'reject', comment = '') => request<ApprovalWorkflow>(`/api/approvals/${encodeURIComponent(projectId)}`, { method: 'POST', headers: currentUserHeaders(), body: JSON.stringify({ action, comment }) }),
@@ -397,6 +425,8 @@ export const projectService = {
 			method: 'PATCH',
 			body: JSON.stringify({ project }),
 		}),
+	removeProjectResponsibility: (projectId: string, roleId: string) =>
+		request<{ status: 'success'; message: string }>(`/api/projects/${encodeURIComponent(projectId)}/responsibilities/${encodeURIComponent(roleId)}`, { method: 'DELETE' }),
 	updateProjectResponsibility: (projectId: string, roleId: string, businessPartnerId: string) =>
 		request<{ status: 'success'; message: string }>(`/api/projects/${encodeURIComponent(projectId)}/responsibilities/${encodeURIComponent(roleId)}`, {
 			method: 'PATCH',
@@ -475,7 +505,7 @@ export const projectService = {
 			method: 'PATCH',
 			body: JSON.stringify(payload),
 		}),
-	recalculateDemandRevenueRates: (payload: { projectId: string; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type'] | 'service'; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string }> }) =>
+	recalculateDemandRevenueRates: (payload: { projectId: string; onlyTable507?: boolean; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type'] | 'service'; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string }> }) =>
 		request<{ rates: DemandRevenueRate[] }>('/api/demands/revenue-rates', {
 			method: 'POST',
 			body: JSON.stringify(payload),

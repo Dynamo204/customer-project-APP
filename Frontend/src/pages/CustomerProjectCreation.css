@@ -581,6 +581,10 @@
   gap: 12px;
 }
 
+.creation-fields {
+  display: contents;
+}
+
 .creation-primary-sections {
   display: flex;
   flex-direction: column;

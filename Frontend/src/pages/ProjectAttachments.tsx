@@ -6,6 +6,7 @@ import type { WorkspaceDirtyRequest, WorkspaceSaveRequest } from './ProjectWorks
 type ProjectAttachment = {
   keys: Record<string, string>
   fileName: string
+  url?: string
   documentType: string
   size: number
   uploadedBy: string
@@ -47,8 +48,9 @@ function formatUploadDate(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
 
-export function ProjectAttachments({ projectId, canEdit, onMessage }: {
+export function ProjectAttachments({ projectId, workPackageId, canEdit, onMessage }: {
   projectId: string
+  workPackageId?: string
   canEdit: boolean
   onMessage: (state: DialogState) => void
 }) {
@@ -62,13 +64,20 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
   const [renameDraft, setRenameDraft] = useState<{ key: string; name: string } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [latestUpload, setLatestUpload] = useState<{ fileName: string; existingKeys: Set<string> } | null>(null)
+  const [linkDraft, setLinkDraft] = useState<{ description: string; url: string } | null>(null)
+  const [addingLink, setAddingLink] = useState(false)
+  const [listRevision, setListRevision] = useState(0)
   const [error, setError] = useState('')
-  const deletedStorageKey = `project-attachments-deleted:${projectId}`
+  const scopeKey = workPackageId ? 'workPackageId' : 'projectId'
+  const scopeId = workPackageId || projectId
+  const deletedStorageKey = workPackageId
+    ? `work-package-attachments-deleted:${workPackageId}`
+    : `project-attachments-deleted:${projectId}`
 
   useEffect(() => {
     const controller = new AbortController()
     let retry: number | undefined
-    const query = new URLSearchParams({ projectId })
+    const query = new URLSearchParams({ [scopeKey]: scopeId })
     setLoading(true)
     setError('')
     async function load(attempt = 0) {
@@ -98,7 +107,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
       controller.abort()
       window.clearTimeout(retry)
     }
-  }, [projectId, latestUpload, deletedStorageKey])
+  }, [scopeKey, scopeId, latestUpload, deletedStorageKey, listRevision])
 
   useEffect(() => {
     if (!canEdit) setRenameDraft(null)
@@ -108,7 +117,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
     setRenaming(true)
     setError('')
     try {
-      const query = new URLSearchParams({ projectId, keys: key, fileName })
+      const query = new URLSearchParams({ [scopeKey]: scopeId, keys: key, fileName })
       await request(`${endpoint}?${query}`, { method: 'PATCH' })
       setAttachments(rows => rows.map(row => attachmentKey(row) === key ? { ...row, fileName } : row))
       setRenameDraft(null)
@@ -153,7 +162,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
     setUploadProgress({ fileName: file.name, percent: 0 })
     setError('')
     try {
-      const query = new URLSearchParams({ projectId, fileName: file.name })
+      const query = new URLSearchParams({ [scopeKey]: scopeId, fileName: file.name })
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest()
         xhr.open('POST', apiUrl(`${endpoint}?${query}`))
@@ -185,7 +194,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
     setDownloading(keys)
     setError('')
     try {
-      const query = new URLSearchParams({ projectId, keys })
+      const query = new URLSearchParams({ [scopeKey]: scopeId, keys })
       const blob = await request(`${endpoint}/download?${query}`, {}, response => response.blob())
       const href = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -207,7 +216,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
     setDeleting(keys)
     setError('')
     try {
-      const query = new URLSearchParams({ projectId, keys })
+      const query = new URLSearchParams({ [scopeKey]: scopeId, keys })
       await request(`${endpoint}?${query}`, { method: 'DELETE' })
       setAttachments(rows => rows.filter(row => attachmentKey(row) !== keys))
       const deleted = confirmedDeletions(deletedStorageKey)
@@ -225,13 +234,34 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
     }
   }
 
-  return <section className="card project-attachments" role="tabpanel" aria-label="Attachments">
-    <div className="project-attachments-toolbar">
+  const addLink = async () => {
+    if (!workPackageId || !canEdit || !linkDraft || addingLink) return
+    setAddingLink(true)
+    setError('')
+    try {
+      const query = new URLSearchParams({
+        workPackageId,
+        link: linkDraft.url.trim(),
+        description: linkDraft.description.trim(),
+      })
+      await request(`${endpoint}?${query}`, { method: 'POST' })
+      setLinkDraft(null)
+      setListRevision(revision => revision + 1)
+    } catch (error) {
+      setError(errorMessage(error, 'Unable to add the attachment link in SAP.'))
+    } finally {
+      setAddingLink(false)
+    }
+  }
+
+  return <section className={`card project-attachments${workPackageId ? ' sap-detail-section work-package-attachments' : ''}`} role={workPackageId ? undefined : "tabpanel"} aria-label={workPackageId ? "Work package attachments" : "Attachments"}>
+    <div className={`project-attachments-toolbar${workPackageId ? ' card-header' : ''}`}>
       <h2>Attachments ({attachments.length})</h2>
       <div className="billing-table-actions">
         <button type="button" disabled={!canEdit || uploading || loading || Boolean(deleting) || renaming} onClick={() => picker.current?.click()}>
           {uploading ? 'Uploading…' : 'Upload'}
         </button>
+        {workPackageId && <button type="button" disabled={!canEdit || uploading || loading || addingLink} onClick={() => setLinkDraft({ description: '', url: '' })}>Add a Link</button>}
         <input ref={picker} type="file" hidden disabled={!canEdit || uploading || loading || Boolean(deleting) || renaming} onChange={event => {
           const file = event.currentTarget.files?.[0]
           event.currentTarget.value = ''
@@ -239,6 +269,12 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
         }} />
       </div>
     </div>
+    {canEdit && linkDraft && <form className="project-attachment-rename" onSubmit={event => { event.preventDefault(); void addLink() }}>
+      <input aria-label="Link description" placeholder="Description" required maxLength={255} value={linkDraft.description} disabled={addingLink} onChange={event => setLinkDraft({ ...linkDraft, description: event.target.value })} />
+      <input aria-label="Link URL" placeholder="https://" type="url" required value={linkDraft.url} disabled={addingLink} onChange={event => setLinkDraft({ ...linkDraft, url: event.target.value })} />
+      <button className="primary" type="submit" disabled={addingLink}>{addingLink ? 'Adding…' : 'Add Link'}</button>
+      <button className="secondary" type="button" disabled={addingLink} onClick={() => setLinkDraft(null)}>Cancel</button>
+    </form>}
     {error && <p className="project-attachments-error" role="alert">{error}</p>}
     {loading ? <p className="project-attachments-status" role="status">Loading attachments…</p>
       : !attachments.length && !error && !uploading && <p className="project-attachments-status">No attachments yet.</p>}
@@ -260,7 +296,7 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
         const key = attachmentKey(file)
         const suffix = fileSuffix(file.fileName)
         const baseName = file.fileName.slice(0, file.fileName.length - suffix.length)
-        const extension = suffix.slice(1, 6).toUpperCase() || 'FILE'
+        const extension = file.url ? 'LINK' : suffix.slice(1, 6).toUpperCase() || 'FILE'
         const draft = canEdit && renameDraft?.key === key ? renameDraft : null
         const nextName = draft ? draft.name.trim() + suffix : ''
         const canSubmit = Boolean(draft?.name.trim()) && nextName !== file.fileName && nextName.length <= 255
@@ -292,7 +328,8 @@ export function ProjectAttachments({ projectId, canEdit, onMessage }: {
                   }} />
                 {suffix && <span>{suffix}</span>}
               </form>
-            ) : <button type="button" className="text-button project-attachment-name" disabled={Boolean(downloading)} onClick={() => void download(file)} aria-label={`Download ${file.fileName}`}>
+            ) : file.url ? <a className="text-button project-attachment-name" href={file.url} target="_blank" rel="noopener noreferrer">{file.fileName}</a>
+              : <button type="button" className="text-button project-attachment-name" disabled={Boolean(downloading)} onClick={() => void download(file)} aria-label={`Download ${file.fileName}`}>
               {file.fileName}
             </button>}
             <p>{details.join(' · ')}</p>

@@ -12,10 +12,11 @@ type GlassDropdownProps = {
   searchable?: boolean
   selectedLabel?: string
   openBelow?: boolean
+  onOpen?: () => void
   ariaLabel?: string
 }
 
-export function GlassDropdown({ value, options, onChange, placeholder = 'Select', searchPlaceholder = 'Search...', disabled, searchable = true, selectedLabel, openBelow = false, ariaLabel }: GlassDropdownProps) {
+export function GlassDropdown({ value, options, onChange, placeholder = 'Select', searchPlaceholder = 'Search...', disabled, searchable = true, selectedLabel, openBelow = false, onOpen, ariaLabel }: GlassDropdownProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [open, setOpen] = useState(false)
   const [openUpwards, setOpenUpwards] = useState(false)
@@ -44,6 +45,7 @@ export function GlassDropdown({ value, options, onChange, placeholder = 'Select'
       const spaceBelow = window.innerHeight - rect.bottom
       setOpenUpwards(!openBelow && spaceBelow < 310 && rect.top > spaceBelow)
     }
+    if (!open) onOpen?.()
     setOpen(current => !current)
   }
 
