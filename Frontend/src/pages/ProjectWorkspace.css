@@ -394,7 +394,7 @@
 .sap-detail-section .sap-detail-table .data-table tbody td.work-package-empty{display:table-cell;min-height:0;height:32px;box-sizing:border-box;padding:6px 8px;text-align:center}
 
 /* SAP-style value-help filters: manual entry and selectable values share one field. */
-.recent-projects-card .project-access-filters{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:15px;width:100%;margin:0 0 16px;justify-content:start}.project-filter-field{display:grid;gap:4px;min-width:0;color:#526b90;font-size:12px;font-weight:650}.project-filter-field>span::after{content:":"}.project-filter-control{position:relative;display:flex;align-items:center}.project-filter-control input{width:100%;height:34px;box-sizing:border-box;padding:0 38px 0 10px;border:1px solid #b9cbe7;border-radius:5px;background:#fff;color:#1f3967;font:inherit;font-weight:400}.project-filter-control input:focus{outline:2px solid #86bff7;border-color:#0a6ed1}.value-help-button{position:absolute;right:4px;width:28px;height:25px;border:0;border-left:1px solid #d4dfef;background:#fff;cursor:pointer}.value-help-button::before,.value-help-button::after{content:"";position:absolute;width:8px;height:8px;border:2px solid #174a8d;border-radius:1px}.value-help-button::before{top:5px;left:12px}.value-help-button::after{top:9px;left:8px;background:#fff}.value-help-button:hover{background:#edf5ff}.value-help-button:hover::before,.value-help-button:hover::after{border-color:#0a6ed1}.value-help-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:30;width:100%;max-height:220px;overflow:auto;border:1px solid #afc5e4;border-radius:5px;background:#fff;box-shadow:0 8px 20px rgba(31,57,103,.18)}.value-help-menu button,.value-help-menu span{display:block;width:100%;padding:9px 11px;border:0;background:#fff;color:#1f3967;font:inherit;text-align:left}.value-help-menu button:hover{background:#eaf3ff;color:#0a6ed1}.value-help-menu span{color:#667b9f}.recent-projects-card .all-projects-scroll .data-table tbody td{background:#fff}.recent-projects-card .all-projects-scroll .data-table tbody tr:hover td{background:#edf5ff}
+.recent-projects-card .project-access-filters{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:15px;width:100%;margin:0 0 16px;justify-content:start}.project-filter-field{display:grid;gap:4px;min-width:0;color:#526b90;font-size:12px;font-weight:650}.project-filter-field>span::after{content:":"}.project-filter-control{position:relative;display:flex;align-items:center}.project-filter-control input{width:100%;height:34px;box-sizing:border-box;padding:0 38px 0 10px;border:1px solid #b9cbe7;border-radius:5px;background:#fff;color:#1f3967;font:inherit;font-weight:400}.project-filter-control input:focus{outline:2px solid #86bff7;border-color:#0a6ed1}.value-help-button{position:absolute;right:4px;width:28px;height:25px;border:0;border-left:1px solid #d4dfef;background:#fff;cursor:pointer}.value-help-button::before,.value-help-button::after{content:"";position:absolute;width:8px;height:8px;border:2px solid #174a8d;border-radius:1px}.value-help-button::before{top:5px;left:12px}.value-help-button::after{top:9px;left:8px;background:#fff}.value-help-button:hover{background:#edf5ff}.value-help-button:hover::before,.value-help-button:hover::after{border-color:#0a6ed1}.value-help-menu{position:absolute;top:calc(100% + 4px);right:0;z-index:30;width:100%;max-height:220px;overflow:auto;border:1px solid #afc5e4;border-radius:5px;background:#fff;box-shadow:0 8px 20px rgba(31,57,103,.18)}.value-help-menu button,.value-help-menu span{display:block;width:100%;padding:9px 11px;border:0;background:#fff;color:#1f3967;font:inherit;text-align:left}.value-help-menu button:hover{background:#eaf3ff;color:#0a6ed1}.value-help-menu span{color:#667b9f}.recent-projects-card .all-projects-scroll .data-table tbody td{background:#fff}.recent-projects-card .all-projects-scroll .data-table tbody tr:hover td{background:#edf5ff}
 
 .work-package-empty { min-height: 96px; display: grid; place-items: center; align-content: center; gap: 6px; color: #68799f; text-align: center; }
 .work-package-information { box-sizing: border-box; padding: 0 14px 8px !important; margin: 0 0 8px !important; }
@@ -2145,6 +2145,10 @@ body:has(.service-price-list-page) .service-price-back { display: none !importan
   color: #b42318;
 }
 
+.billing-item-remaining-amount.is-zero {
+  color: #000;
+}
+
 .billing-item-remaining-amount strong {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
@@ -2245,4 +2249,138 @@ body:has(.service-price-list-page) .service-price-back { display: none !importan
 
 .budget-table .data-table th.budget-margin-heading {
   white-space: normal;
+}
+
+.work-package-summary.internal-work-package-summary {
+  margin-inline: 0;
+  padding-inline: 14px;
+}
+
+.internal-work-package-summary .work-package-summary-metrics {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 6px 16px;
+}
+
+.internal-work-package-header-group {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.service-details-grid.internal-service-details-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+}
+
+.internal-demand-section.team-demand-section .data-table {
+  min-width: 1040px;
+}
+
+.internal-demand-section.additional-demand-section .data-table {
+  min-width: 910px;
+}
+
+.internal-demand-section.expense-demand-section .data-table {
+  min-width: 470px;
+}
+
+.expense-demand-modal.internal-expense-modal {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.internal-expense-modal > .work-package-form-grid {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.75fr);
+  gap: 8px 12px;
+}
+
+.internal-demand-section.expense-demand-section .data-table :is(.demand-heading-cost, .demand-cell-cost) {
+  text-align: left !important;
+}
+
+.internal-demand-section.expense-demand-section .demand-cell-cost .expense-money-edit {
+  justify-content: flex-start;
+  max-width: 180px;
+}
+
+@media (max-width: 560px) {
+  .internal-expense-modal > .work-package-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.work-package-create-modal > .internal-work-package-create-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+}
+
+.work-package-attachments :is(.project-attachments-status, .project-attachments-error, .project-attachments-list li) {
+  padding: 10px 8px;
+  background: #fff;
+}
+
+.project-type-filter select {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid #b9cbe7;
+  border-radius: 5px;
+  background: #fff;
+  color: #1f3967;
+  font: inherit;
+  font-weight: 400;
+}
+
+.project-type-filter:has(.project-type-selection) select {
+  color: transparent;
+}
+
+.project-type-filter select option {
+  color: #1f3967;
+}
+
+.project-type-selection {
+  position: absolute;
+  inset-inline-start: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 34px);
+  padding-inline: 7px 3px;
+  border: 1px solid #d0def0;
+  border-radius: 4px;
+  background: #edf4fc;
+  color: #1f3967;
+  font-weight: 400;
+  pointer-events: none;
+}
+
+.project-type-selection > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-type-selection button {
+  flex: 0 0 20px;
+  min-height: 21px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #174a8d;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.project-type-selection button:hover {
+  background: #dceafa;
+}
+
+@media (min-width: 701px) {
+  .project-responsibility-row.has-remove { grid-template-columns: repeat(2, minmax(0, 260px)) auto; }
 }

@@ -8,7 +8,7 @@ import { DataTable } from '../components/tables/DataTable'
 import { SettingsIcon } from '../components/SettingsIcon'
 import { GlassDropdown } from '../components/forms/GlassDropdown'
 import { WorkforcePicker } from '../components/forms/WorkforcePicker'
-import { projectService, type ApprovalWorkflow, type BillingContract, type BusinessPartnerOption, type CreateBillingPlanRequest, type CreateWorkPackageRequest, type Option, type ProjectBillingResponse, type ProjectMasterData, type ProjectServicePrice, type ProjectWorkspaceResponse, type WorkPackageDemandDetailsResponse, type WorkforcePerson } from '../services/projectService'
+import { isInternalProject, projectService, type ApprovalWorkflow, type BillingContract, type BusinessPartnerOption, type CreateBillingPlanRequest, type CreateWorkPackageRequest, type Option, type ProjectBillingResponse, type ProjectMasterData, type ProjectServicePrice, type ProjectWorkspaceResponse, type WorkPackageDemandDetailsResponse, type WorkforcePerson } from '../services/projectService'
 import { createResultWorkbook, createWorkPackageResultWorkbook } from '../utils/workPackageResultWorkbook'
 import { formatMargin } from '../utils/formatMargin'
 import { currencyCode, summarizeWorkPackageBudget } from '../utils/workPackageBudget'
@@ -239,6 +239,7 @@ function withMasterDataNames(workspace: ProjectWorkspaceResponse, masterData: Pr
 
 export type SelectedWorkPackage = {
   projectId: string
+  internalProject?: boolean
   projectName?: string
   companyCode?: string
   costCenter?: string
@@ -265,11 +266,27 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
   const [editingProject, setEditingProject] = useState(false)
   const [billingDirty, setBillingDirty] = useState(false)
   const [projectDraft, setProjectDraft] = useState<ProjectWorkspaceResponse['project'] | null>(workspace?.project || null)
+  const internalProject = Boolean(workspace && isInternalProject(workspace.project))
+  const visibleTabs = internalProject
+    ? tabs.filter(({ label }) => label !== 'Billing' && label !== 'Billing Due Dates')
+    : tabs
   const billingDisabled = projectStageName(String(workspace?.project.stage || workspace?.project.status || '')).trim().toLowerCase() === 'in planning'
   const [responsibilitiesDraft, setResponsibilitiesDraft] = useState<ProjectWorkspaceResponse['responsibilities']>(workspace?.responsibilities || [])
   const [projectMasterData, setProjectMasterData] = useState<ProjectMasterData | null>(null)
   const [workforceOptions, setWorkforceOptions] = useState<WorkforcePerson[]>([])
   const [paymentTermCatalog, setPaymentTermCatalog] = useState<Array<{ value: string; label: string }>>([])
+  const refreshMasterData = () => {
+    void projectService.getMasterData(true).then(setProjectMasterData).catch(() => {
+      onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh master data from SAP.' })
+    })
+  }
+  const refreshPartners = () => {
+    refreshMasterData()
+    void projectService.getWorkforce(true).then(data => setWorkforceOptions(data.workforce || [])).catch(() => {
+      onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh workforce data from SAP.' })
+    })
+  }
+
   const savedPaymentTerm = workspace?.project.paymentTerms || ''
   const savedPaymentTermCode = codeFromDisplayValue(savedPaymentTerm)
   const paymentTermOptions = savedPaymentTermCode
@@ -286,17 +303,25 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
   const [approval, setApproval] = useState<ApprovalWorkflow | null>(null)
   const [approvalWorking, setApprovalWorking] = useState(false)
   useEffect(() => { setProjectDraft(workspace?.project || null); setResponsibilitiesDraft(workspace?.responsibilities || []); setEditingProject(false); setCreatedWorkPackages([]); setWorkPackageSummaries({}); setSoldRevenue(undefined) }, [workspace?.project.id])
-  useEffect(() => { if (billingDisabled && tab === 'Billing') setTabState('Project Information') }, [billingDisabled, tab])
+  useEffect(() => {
+    if ((billingDisabled && tab === 'Billing') || (internalProject && (tab === 'Billing' || tab === 'Billing Due Dates'))) {
+      setTabState('Project Information')
+    }
+    if (internalProject) {
+      setBillingDetailOpen(false)
+      setBillingDirty(false)
+    }
+  }, [billingDisabled, internalProject, tab])
   useEffect(() => {
     const projectId = workspace?.project.id
-    if (!projectId) return
+    if (!projectId || internalProject) return
     let cancelled = false
-    projectService.getBilling(projectId).then(result => {
+    projectService.getBilling(projectId, true).then(result => {
       const total = result.contracts.reduce((sum, contract) => sum + numeric(contract.plannedRevenue), 0)
       if (!cancelled && total > 0) setSoldRevenue(total)
     }).catch(() => undefined)
     return () => { cancelled = true }
-  }, [workspace?.project.id])
+  }, [internalProject, workspace?.project.id])
   useEffect(() => {
     const projectId = workspace?.project.id
     const packages = workspace?.workPackages || []
@@ -356,20 +381,32 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
     if (!targetProjectId) { setWorkspaceLoading(false); return }
     let cancelled = false
     setWorkspaceLoading(true)
-    Promise.all([projectService.getWorkspace(targetProjectId), projectService.getMasterData().catch(() => null), projectService.getWorkforce(true).catch(() => null)])
-      .then(([nextWorkspace, masterData, workforceData]) => {
-        const availableWorkforce = workforceData?.workforce || []
-        setProjectMasterData(masterData)
-        setWorkforceOptions(availableWorkforce)
-        const normalizedWorkspace = masterData ? withMasterDataNames(nextWorkspace, masterData, availableWorkforce) : nextWorkspace
-        setProjectDraft(normalizedWorkspace.project)
-        setResponsibilitiesDraft(normalizedWorkspace.responsibilities)
-        onWorkspaceChange(normalizedWorkspace)
+    let masterData: ProjectMasterData | null = null
+    let availableWorkforce: WorkforcePerson[] = []
+
+    void projectService.getMasterData().then(data => {
+      masterData = data
+      if (!cancelled) setProjectMasterData(data)
+    }).catch(() => undefined)
+    void projectService.getWorkforce(true).then(data => {
+      availableWorkforce = data.workforce || []
+      if (!cancelled) setWorkforceOptions(availableWorkforce)
+    }).catch(() => undefined)
+
+    projectService.getWorkspace(targetProjectId)
+      .then(nextWorkspace => {
+        if (cancelled) return
+        const resolvedWorkspace = masterData ? withMasterDataNames(nextWorkspace, masterData, availableWorkforce) : nextWorkspace
+        setProjectDraft(resolvedWorkspace.project)
+        setResponsibilitiesDraft(resolvedWorkspace.responsibilities)
+        onWorkspaceChange(resolvedWorkspace)
       })
-      .catch(error => onMessage({ type: 'error', title: 'Project fetch failed', message: error instanceof ApiError ? error.message : 'Unable to fetch project details from SAP.' }))
+      .catch(error => {
+        if (!cancelled) onMessage({ type: 'error', title: 'Project fetch failed', message: error instanceof ApiError ? error.message : 'Unable to fetch project details from SAP.' })
+      })
       .finally(() => { if (!cancelled) setWorkspaceLoading(false) })
     return () => { cancelled = true }
-  }, [initialProjectId, workspace?.project.id])
+  }, [initialProjectId || workspace?.project.id])
   const hasProject = Boolean(projectDraft)
   useEffect(() => {
     if (!hasProject) return
@@ -389,7 +426,7 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
     })
   }, [approvalMode, initialProjectId, workspace?.project.id])
   const changeProjectField = (key: keyof ProjectWorkspaceResponse['project'], value: string) => setProjectDraft(current => {
-    if (!current) return current
+    if (!current || !canEditProjectFieldAtStage(savedStage, key)) return current
     if (key === 'customerGroup') return { ...current, customerGroup: value }
     if (key === 'buName') return { ...current, buName: value, profitCenter: '', costCenter: '', orgId: '' }
     if (key === 'profitCenter') return { ...current, profitCenter: value }
@@ -407,7 +444,11 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
   const savedStage = workspace?.project.stage || workspace?.project.status || ''
   const responsibilityStage = codeFromDisplayValue(savedStage).trim().toLowerCase()
   const responsibilitiesPlanning = ['p001', 'in planning', 'planning'].includes(responsibilityStage)
-  const responsibilitiesLocked = ['p003', 'in execution'].includes(responsibilityStage)
+  const responsibilitiesLocked = !responsibilitiesPlanning
+  const removeProjectResponsibility = (roleId: string) => {
+    if (internalProject || !editingProject || !responsibilitiesPlanning || !isRemovablePlanningRole(roleId)) return
+    setResponsibilitiesDraft(current => current.filter(item => item.roleId.trim().toUpperCase() !== roleId.trim().toUpperCase()))
+  }
   const changeProjectResponsibility = (roleId: string, workerId: string) => {
     if (responsibilitiesLocked || (responsibilitiesPlanning && isPlanningResponsibilityLocked(roleId))) return
     const partner = projectMasterData?.businessPartners.find(item => item.id === workerId)
@@ -453,11 +494,18 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
         'overtimeAllowed', 'projectBillableDailyHours', 'sowStatus', 'contractingCompanyCode', 'customerGroup', 'projectNature',
       ]
       const updatePayload = Object.fromEntries(editableKeys
-        .filter(key => String(current[key] ?? '') !== String(original[key] ?? ''))
+        .filter(key => canEditProjectFieldAtStage(savedStage, key) && String(current[key] ?? '') !== String(original[key] ?? ''))
         .map(key => [key, current[key]])) as Partial<ProjectWorkspaceResponse['project']>
+      const draftRoleIds = new Set(responsibilitiesDraft.map(item => item.roleId.trim().toUpperCase()))
+      const removedRoles = !internalProject && responsibilitiesPlanning
+        ? workspace.responsibilities.filter(item => item.workerId && isRemovablePlanningRole(item.roleId) && !draftRoleIds.has(item.roleId.trim().toUpperCase()))
+        : []
+      for (const item of removedRoles) {
+        await projectService.removeProjectResponsibility(workspace.project.id, item.roleId)
+      }
       if (Object.keys(updatePayload).length) await projectService.updateProject(workspace.project.id, updatePayload)
       const originalResponsibilities = new Map(workspace.responsibilities.map(item => [item.roleId.trim().toLowerCase(), item.workerId]))
-      const changedResponsibilities = responsibilitiesDraft.filter(item => originalResponsibilities.get(item.roleId.trim().toLowerCase()) !== item.workerId)
+      const changedResponsibilities = responsibilitiesDraft.filter(item => !responsibilitiesLocked && (!responsibilitiesPlanning || !isPlanningResponsibilityLocked(item.roleId)) && originalResponsibilities.get(item.roleId.trim().toLowerCase()) !== item.workerId)
       const existingRoleChanges = changedResponsibilities.filter(item => originalResponsibilities.has(item.roleId.trim().toLowerCase()))
       const newRoleAssignments = changedResponsibilities.filter(item => !originalResponsibilities.has(item.roleId.trim().toLowerCase()))
       const roleResults = await Promise.allSettled([
@@ -475,7 +523,7 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
       if (newRoleAssignments.length && roleResults[existingRoleChanges.length]?.status === 'rejected') failedRoleNames.push(...newRoleAssignments.map(item => item.roleName))
       if (failedRoleNames.length) {
         onMessage({ type: 'warning', title: 'Project updated with responsibility errors', message: `Project details were saved, but these responsibility updates failed: ${failedRoleNames.join(', ')}.` })
-      } else if (!Object.keys(updatePayload).length && !changedResponsibilities.length) {
+      } else if (!Object.keys(updatePayload).length && !changedResponsibilities.length && !removedRoles.length) {
         return 'unchanged'
       }
       return failedRoleNames.length === 0 ? 'saved' : 'failed'
@@ -566,10 +614,14 @@ export function ProjectWorkspace({ workspace, initialProjectId = '', initialTab 
   }
   const hasWorkPackageTotals = Object.keys(workPackageSummaries).length > 0
   const workPackageTotals = Object.values(workPackageSummaries).reduce((totals, item) => ({ effort: totals.effort + item.effort, cost: totals.cost + item.cost, revenue: totals.revenue + item.revenue }), { effort: 0, cost: 0, revenue: 0 })
-    return <div className={billingDetailOpen ? "workspace-billing-item-detail-mode" : ""}><div className="breadcrumb">Project Management / {approvalMode ? 'Approvals / Project Details' : 'Project Workspace'}</div>{workspace && projectDraft && <ProjectDetails data={{ ...workspace, project: projectDraft }} plannedSummary={hasWorkPackageTotals ? workPackageTotals : undefined} soldRevenueOverride={soldRevenue} editing={false} onChange={() => undefined} />}<div className="tabs workspace-tabs" role="tablist" aria-label="Project workspace sections">{tabs.map(({ label, icon }) => {
+    return <div className={billingDetailOpen ? "workspace-billing-item-detail-mode" : ""}><div className="breadcrumb">Project Management / {approvalMode ? 'Approvals / Project Details' : 'Project Workspace'}</div>{workspace && projectDraft && <ProjectDetails data={{ ...workspace, project: projectDraft }} plannedSummary={hasWorkPackageTotals ? workPackageTotals : undefined} soldRevenueOverride={soldRevenue} hideRevenue={internalProject} editing={false} onChange={() => undefined} />}<div className="tabs workspace-tabs" role="tablist" aria-label="Project workspace sections">{visibleTabs.map(({ label, icon }) => {
       const disabled = label === 'Billing' && billingDisabled
       return <button key={label} type="button" className={`tab workspace-tab ${tab === label && !disabled ? 'active' : ''} ${disabled ? 'disabled' : ''}`} onClick={() => { if (!disabled) setTab(label) }} role="tab" aria-selected={tab === label && !disabled} aria-disabled={disabled} disabled={disabled}><WorkspaceTabIcon name={icon} />{label}</button>
-    })}</div><div className="workspace-content">{!workspace || !projectDraft ? workspaceLoading ? <div className="card empty workspace-loading-card" role="status" aria-live="polite"><span className="sap-loading-dots" aria-hidden="true"><i /><i /><i /></span><span>Loading project data from SAP...</span></div> : <div className="card empty">Select a project from <strong>Project Overview</strong> to view its SAP data.</div> : <>{workspace && projectDraft && <div style={{ display: tab === 'Project Information' ? 'contents' : 'none' }}><FullProjectDetails project={projectDraft} masterData={projectMasterData} workforce={workforceOptions} paymentTermOptions={paymentTermOptions} editing={editingProject} onChange={changeProjectField} /><ProjectDescription value={projectDraft.description} editing={editingProject} onChange={value => changeProjectField('description', value)} /><ProjectResponsibilities key={`${workspace.project.id}-${editingProject}`} planning={responsibilitiesPlanning} roles={projectMasterData?.roles} items={responsibilitiesDraft} editing={editingProject && !responsibilitiesLocked} locked={responsibilitiesLocked} partners={projectMasterData?.businessPartners || []} workforce={workforceOptions} onPartnerChange={changeProjectResponsibility} />{approval && <ApprovalHierarchy approval={approval} working={approvalWorking} onAction={takeApprovalAction} onBack={() => onApprovalBack?.()} showActions={approvalMode} />}</div>}<div style={{ display: tab === 'Budget' ? 'contents' : 'none' }}><WorkPackages onOpen={onOpenWorkPackage} onMessage={onMessage} existing={workspace.workPackages} created={createdWorkPackages} setCreated={setCreatedWorkPackages} projectId={workspace.project.id} projectCurrency={codeFromDisplayValue(projectDraft.currency)} projectCompanyCode={codeFromDisplayValue(projectDraft.contractingCompanyCode)} projectCostCenter={codeFromDisplayValue(projectDraft.costCenter)} projectContext={{ status: projectDraft.status, stage: projectDraft.stage, startDate: projectDraft.startDate, endDate: projectDraft.endDate, blockedFunctions: projectDraft.blockedFunctions, customerCode: projectDraft.customerCode }} serviceUnits={projectMasterData?.serviceUnits || []} editingMode={editingProject} budgetSummaries={workPackageSummaries} onBudgetSummariesChange={setWorkPackageSummaries} onWorkPackagesChange={workPackages => onWorkspaceChange(workspace ? { ...workspace, workPackages } : null)} /></div><div style={{ display: tab === 'Billing' ? 'contents' : 'none' }}><Billing workPackages={workspace.workPackages} createdWorkPackages={createdWorkPackages} projectId={workspace.project.id} projectName={projectDraft.name} salesOrganization={codeFromDisplayValue(projectDraft.contractingCompanyCode)} projectCurrency={codeFromDisplayValue(projectDraft.currency)} projectProfitCenter={projectDraft.profitCenter} serviceOptions={[...(projectMasterData?.teamRoles || []), ...(projectMasterData?.additionalResourceTypes || []), ...(projectMasterData?.serviceUnits || [])]} budgetSummaries={workPackageSummaries} onMessage={onMessage} onBillingDirtyChange={setBillingDirty} onDetailPageChange={setBillingDetailOpen} /></div><div style={{ display: tab === 'Billing Due Dates' ? 'contents' : 'none' }}><BillingDueDates projectId={workspace.project.id} projectCurrency={codeFromDisplayValue(projectDraft.currency)} active={tab === 'Billing Due Dates' && !billingDetailOpen} editing={editingProject} /></div>{tab === 'Attachments' && <ProjectAttachments key={workspace.project.id} projectId={workspace.project.id} canEdit={editingProject && !approvalMode} onMessage={onMessage} />}</>}</div>{workspace && !approvalMode && <div className="project-bottom-actions workspace-global-actions">{editingProject ? <><button className="primary" type="button" disabled={savingProject} onClick={saveProjectChanges}>{savingProject ? 'Saving...' : 'Save'}</button><button className="secondary" type="button" onClick={cancelProjectChanges} disabled={savingProject}>Cancel</button></> : <button className="primary" type="button" onClick={openProjectEdit}>Edit</button>}</div>}</div>
+    })}</div><div className="workspace-content">{!workspace || !projectDraft ? workspaceLoading ? <div className="card empty workspace-loading-card" role="status" aria-live="polite"><span className="sap-loading-dots" aria-hidden="true"><i /><i /><i /></span><span>Loading project data from SAP...</span></div> : <div className="card empty">Select a project from <strong>Project Overview</strong> to view its SAP data.</div> : <>{workspace && projectDraft && <div style={{ display: tab === 'Project Information' ? 'contents' : 'none' }}><FullProjectDetails refreshOptions={refreshMasterData} refreshPaymentTerms={() => {
+      void projectService.getPaymentTermOptions().then(setPaymentTermCatalog).catch(() => {
+        onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh payment terms from SAP.' })
+      })
+    }} project={projectDraft} savedStage={workspace.project.stage || workspace.project.status} masterData={projectMasterData} workforce={workforceOptions} paymentTermOptions={paymentTermOptions} editing={editingProject} onChange={changeProjectField} /><ProjectDescription value={projectDraft.description} editing={editingProject && canEditProjectFieldAtStage(savedStage, 'description')} onChange={value => changeProjectField('description', value)} /><ProjectResponsibilities onRemove={internalProject ? undefined : removeProjectResponsibility} refreshOptions={refreshPartners} key={`${workspace.project.id}-${editingProject}`} planning={responsibilitiesPlanning} roles={projectMasterData?.roles} items={responsibilitiesDraft} editing={editingProject && !responsibilitiesLocked} locked={responsibilitiesLocked} partners={projectMasterData?.businessPartners || []} workforce={workforceOptions} onPartnerChange={changeProjectResponsibility} />{approval && <ApprovalHierarchy approval={approval} working={approvalWorking} onAction={takeApprovalAction} onBack={() => onApprovalBack?.()} showActions={approvalMode} />}</div>}<div style={{ display: tab === 'Budget' ? 'contents' : 'none' }}><WorkPackages internalProject={isInternalProject(workspace.project)} onOpen={workPackage => onOpenWorkPackage({ ...workPackage, projectName: workspace.project.name, internalProject: isInternalProject(workspace.project) })} onMessage={onMessage} existing={workspace.workPackages} created={createdWorkPackages} setCreated={setCreatedWorkPackages} projectId={workspace.project.id} projectCurrency={codeFromDisplayValue(projectDraft.currency)} projectCompanyCode={codeFromDisplayValue(projectDraft.contractingCompanyCode)} projectCostCenter={codeFromDisplayValue(projectDraft.costCenter)} projectContext={{ status: projectDraft.status, stage: projectDraft.stage, startDate: projectDraft.startDate, endDate: projectDraft.endDate, blockedFunctions: projectDraft.blockedFunctions, customerCode: projectDraft.customerCode }} serviceUnits={projectMasterData?.serviceUnits || []} editingMode={editingProject} budgetSummaries={workPackageSummaries} onBudgetSummariesChange={setWorkPackageSummaries} onWorkPackagesChange={workPackages => onWorkspaceChange(workspace ? { ...workspace, workPackages } : null)} /></div>{!internalProject && <><div style={{ display: tab === 'Billing' ? 'contents' : 'none' }}><Billing workPackages={workspace.workPackages} createdWorkPackages={createdWorkPackages} projectId={workspace.project.id} projectName={projectDraft.name} salesOrganization={codeFromDisplayValue(projectDraft.contractingCompanyCode)} projectCurrency={codeFromDisplayValue(projectDraft.currency)} projectProfitCenter={projectDraft.profitCenter} serviceOptions={[...(projectMasterData?.teamRoles || []), ...(projectMasterData?.additionalResourceTypes || []), ...(projectMasterData?.serviceUnits || [])]} budgetSummaries={workPackageSummaries} onMessage={onMessage} onBillingDirtyChange={setBillingDirty} onDetailPageChange={setBillingDetailOpen} /></div><div style={{ display: tab === 'Billing Due Dates' ? 'contents' : 'none' }}><BillingDueDates projectId={workspace.project.id} projectCurrency={codeFromDisplayValue(projectDraft.currency)} active={tab === 'Billing Due Dates' && !billingDetailOpen} editing={editingProject} /></div></>}{tab === 'Attachments' && <ProjectAttachments key={workspace.project.id} projectId={workspace.project.id} canEdit={editingProject && !approvalMode} onMessage={onMessage} />}</>}</div>{workspace && !approvalMode && <div className="project-bottom-actions workspace-global-actions">{editingProject ? <><button className="primary" type="button" disabled={savingProject} onClick={saveProjectChanges}>{savingProject ? 'Saving...' : 'Save'}</button><button className="secondary" type="button" onClick={cancelProjectChanges} disabled={savingProject}>Cancel</button></> : <button className="primary" type="button" onClick={openProjectEdit}>Edit</button>}</div>}</div>
 }
 
 function ApprovalHierarchy({ approval, working, onAction, onBack, showActions = true }: { approval: ApprovalWorkflow; working: boolean; onAction: (action: 'approve' | 'reject') => void; onBack: () => void; showActions?: boolean }) {
@@ -594,86 +646,110 @@ function ApprovalHierarchy({ approval, working, onAction, onBack, showActions = 
 }
 
 type ProjectFieldKey = keyof ProjectWorkspaceResponse['project']
+const projectPlanningFields = new Set<ProjectFieldKey>([
+  'name', 'projectNature', 'billability', 'projectManagerExternalId', 'category', 'typeOfProject',
+  'expenseBookingAllowed', 'overtimeAllowed', 'projectBillableDailyHours', 'paymentTerms',
+  'sowStatus', 'endCustomer', 'publicProject', 'restrictTimePosting',
+])
+
+function canEditProjectFieldAtStage(stage: string, field: ProjectFieldKey) {
+  const normalized = projectStageName(stage.trim()).trim().toLowerCase()
+  const planning = normalized === 'in planning' || normalized === 'planning'
+  const preparing = normalized === 'contract preparation'
+  const executing = normalized === 'in execution'
+  const completed = normalized === 'completed'
+  if (field === 'currency' || field === 'startDate') return planning || preparing
+  if (field === 'endDate') return planning || preparing || executing
+  if (field === 'stage' || field === 'description') return planning || preparing || executing || completed
+  return planning && projectPlanningFields.has(field)
+}
+
 type ProjectDetailField = { label: string; key: ProjectFieldKey; value: string; displayValue?: string; options?: Array<{ value: string; label: string }>; type?: string; readOnly?: boolean; onSelect?: (value: string) => void }
 
-function DetailsSection({ title, fields, editing, onChange }: { title: string; fields: ProjectDetailField[]; editing: boolean; onChange: (key: ProjectFieldKey, value: string) => void }) {
+function DetailsSection({ title, refreshOptions, refreshPaymentTerms, fields, editing, canEdit, onChange }: { refreshOptions: () => void; refreshPaymentTerms: () => void; title: string; fields: ProjectDetailField[]; editing: boolean; canEdit: (key: ProjectFieldKey) => boolean; onChange: (key: ProjectFieldKey, value: string) => void }) {
   return <section className="card full-project-details workspace-detail-section"><div className="card-header"><h2>{title}</h2></div><div className="form-grid">{fields.map(field => {
-    const editable = editing && !field.readOnly
+    const editable = editing && !field.readOnly && canEdit(field.key)
     const selectedValue = field.options ? codeFromDisplayValue(field.value) : field.value
     const dropdownOptions = field.options ? [...field.options] : []
     if (field.key !== 'stage' && selectedValue && !dropdownOptions.some(option => option.value === selectedValue)) dropdownOptions.unshift({ value: selectedValue, label: field.displayValue || field.value })
     return <div className="field" key={field.label}>
       <label>{field.label}</label>
-      {editable && field.options ? <GlassDropdown value={selectedValue} selectedLabel={field.key === 'stage' ? field.displayValue || field.value : undefined} options={dropdownOptions} placeholder={`Select ${field.label}`} searchPlaceholder={`Search ${field.label.toLowerCase()}...`} onChange={value => field.onSelect ? field.onSelect(value) : onChange(field.key, value)} /> : editable && field.type === 'textarea' ? <textarea className="project-editable-input" value={field.value} onChange={event => onChange(field.key, event.target.value)} /> : <input type={editable ? field.type || 'text' : 'text'} readOnly={!editable} className={editable ? 'project-editable-input' : ''} value={editable ? (field.type === 'date' ? dateInputValue(field.value) : field.value) : (field.displayValue ?? field.value) || '-'} onChange={event => onChange(field.key, event.target.value)} />}
+      {editable && field.options ? <GlassDropdown onOpen={field.key === 'paymentTerms' ? refreshPaymentTerms : refreshOptions} value={selectedValue} selectedLabel={field.key === 'stage' ? field.displayValue || field.value : undefined} options={dropdownOptions} placeholder={`Select ${field.label}`} searchPlaceholder={`Search ${field.label.toLowerCase()}...`} onChange={value => field.onSelect ? field.onSelect(value) : onChange(field.key, value)} /> : editable && field.type === 'textarea' ? <textarea className="project-editable-input" value={field.value} onChange={event => onChange(field.key, event.target.value)} /> : <input type={editable ? field.type || 'text' : 'text'} readOnly={!editable} className={editable ? 'project-editable-input' : ''} value={editable ? (field.type === 'date' ? dateInputValue(field.value) : field.value) : (field.displayValue ?? field.value) || '-'} onChange={event => onChange(field.key, event.target.value)} />}
     </div>
   })}</div></section>
 }
 
-function FullProjectDetails({ project, masterData, workforce, paymentTermOptions, editing, onChange }: { project: ProjectWorkspaceResponse['project']; masterData: ProjectMasterData | null; workforce: WorkforcePerson[]; paymentTermOptions: Array<{ value: string; label: string }>; editing: boolean; onChange: (key: ProjectFieldKey, value: string) => void }) {
+function FullProjectDetails({ project, refreshOptions, refreshPaymentTerms, savedStage, masterData, workforce, paymentTermOptions, editing, onChange }: { refreshOptions: () => void; refreshPaymentTerms: () => void; project: ProjectWorkspaceResponse['project']; savedStage: string; masterData: ProjectMasterData | null; workforce: WorkforcePerson[]; paymentTermOptions: Array<{ value: string; label: string }>; editing: boolean; onChange: (key: ProjectFieldKey, value: string) => void }) {
+  const internal = isInternalProject(project)
+  const canEdit = (key: ProjectFieldKey) => canEditProjectFieldAtStage(savedStage, key)
   const options = (items: Array<{ code: string; name: string }> | undefined) => (items || []).map(item => ({ value: item.code, label: item.name || item.code }))
-  const selectedBu = masterData?.profitCenterGroups.find(item => item.code === project.buName || item.name === project.buName)?.name || project.buName
-  const sbuOptions = (masterData?.profitCenters || []).filter(item => item.standardHierarchy.trim().toLowerCase() === selectedBu.trim().toLowerCase())
   const projectTypeName = projectTypeOptions.find(item => item.value === project.typeOfProject)?.label || project.typeOfProject
   const paymentTermsName = paymentTermOptions.find(item => item.value === codeFromDisplayValue(project.paymentTerms))?.label || project.paymentTerms
   const configuredStages = [...projectStageOptions, ...(masterData?.projectStages || []).map(item => ({ value: item.code, label: item.name }))]
     .filter((item, index, all) => all.findIndex(candidate => candidate.value === item.value) === index)
   const currentStage = project.stage || project.status
-  const normalizedStage = String(currentStage || '').trim().toLowerCase()
+  const normalizedStage = String(savedStage || '').trim().toLowerCase()
   const currentStageName = projectStageName(normalizedStage).trim().toLowerCase()
   const isCompleted = normalizedStage === 'p004' || normalizedStage === 'completed' || currentStageName === 'completed'
-  const projectStages = isCompleted
+  const savedStageIndex = configuredStages.findIndex(item =>
+    item.value.trim().toLowerCase() === normalizedStage || item.label.trim().toLowerCase() === currentStageName,
+  )
+  const availableStages = isCompleted
     ? configuredStages.filter(item => item.value === 'P003' || item.value === 'P004' || item.value === 'P005')
-    : (() => {
-        const currentStageIndex = configuredStages.findIndex(item =>
-          item.value.trim().toLowerCase() === normalizedStage || item.label.trim().toLowerCase() === currentStageName
-        )
-        return currentStageIndex >= 0 && currentStageIndex < configuredStages.length - 1
-          ? [configuredStages[currentStageIndex + 1]]
-          : []
-      })()
+    : savedStageIndex >= 0 ? configuredStages.slice(savedStageIndex + 1) : []
+  const eligibleStages = internal
+    ? availableStages.filter(item =>
+        item.value.trim().toUpperCase() !== 'P002' && item.label.trim().toLowerCase() !== 'contract preparation',
+      )
+    : availableStages
+  const projectStages = isCompleted ? eligibleStages : eligibleStages.slice(0, 1)
   const savedHours = project.projectBillableDailyHours
   const hoursValue = PROJECT_BILLABLE_HOURS_OPTIONS.find(option => Number(option.value) === Number(savedHours))?.value ?? savedHours
   const hoursDisplay = savedHours?.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')
   const managerOptions = workforce.map(person => ({ value: person.personExternalId, label: nameAndCode(person.personFullName, person.personExternalId) }))
   if (project.projectManagerExternalId && !managerOptions.some(item => item.value === project.projectManagerExternalId)) managerOptions.push({ value: project.projectManagerExternalId, label: project.manager || project.projectManagerExternalId })
+  const internalFoundationKeys: ProjectFieldKey[] = ['id', 'name', 'projectManagerExternalId', 'category', 'startDate', 'endDate', 'stage']
+  const foundationFields: ProjectDetailField[] = [
+    { label: 'Project ID', key: 'id', value: project.id, readOnly: true },
+    { label: 'Project Name', key: 'name', value: project.name },
+    { label: 'Project Nature', key: 'projectNature', value: project.projectNature, options: options(masterData?.projectNatures) },
+    { label: 'Billability', key: 'billability', value: project.billability, options: options(masterData?.billability) },
+    { label: 'Project Manager', key: 'projectManagerExternalId', value: project.projectManagerExternalId, displayValue: project.manager, options: managerOptions },
+    { label: 'Project Category', key: 'category', value: project.category, displayValue: internal ? 'Internal Project' : undefined, options: options(masterData?.projectCategories), readOnly: internal },
+    { label: 'Type of Project', key: 'typeOfProject', value: project.typeOfProject, displayValue: projectTypeName, options: projectTypeOptions },
+    { label: 'Project Start Date', key: 'startDate', value: project.startDate, type: 'date' },
+    { label: 'Project End Date', key: 'endDate', value: project.endDate, type: 'date' },
+    { label: 'Stage', key: 'stage', value: currentStage, displayValue: projectStageName(currentStage), options: projectStages },
+    { label: 'Expense Booking Allowed', key: 'expenseBookingAllowed', value: project.expenseBookingAllowed, options: yesNoOptions },
+    { label: 'Overtime Allowed', key: 'overtimeAllowed', value: project.overtimeAllowed, options: yesNoOptions },
+    { label: 'Project Billable Daily Hours', key: 'projectBillableDailyHours', value: hoursValue, displayValue: hoursDisplay, options: PROJECT_BILLABLE_HOURS_OPTIONS },
+    { label: 'Payment Terms', key: 'paymentTerms', value: project.paymentTerms, displayValue: paymentTermsName, options: paymentTermOptions },
+    { label: 'SOW Status', key: 'sowStatus', value: project.sowStatus, options: sowStatusOptions },
+    { label: 'End Customer', key: 'endCustomer', value: project.endCustomer },
+    { label: 'Public Project', key: 'publicProject', value: project.publicProject, options: yesNoOptions },
+    { label: 'Restrict Unstaffed Posting', key: 'restrictTimePosting', value: yesNoValue(project.restrictTimePosting), options: yesNoOptions },
+    { label: 'Use Project Billing (New)', key: 'useProjectBilling', value: yesNoValue(project.useProjectBilling), readOnly: true },
+  ]
   return <>
-    <DetailsSection title="Customer Context" editing={editing} onChange={onChange} fields={[
+    {!internal && <DetailsSection canEdit={canEdit} refreshOptions={refreshOptions} refreshPaymentTerms={refreshPaymentTerms} title="Customer Context" editing={editing} onChange={onChange} fields={[
       { label: 'Customer Group Name', key: 'customerGroup', value: project.customerGroup, displayValue: nameFromDisplayValue(project.customerGroup), options: options(masterData?.customerGroups) },
       { label: 'Customer', key: 'customerCode', value: project.customerCode, displayValue: nameFromDisplayValue(project.customer), readOnly: true },
       { label: 'Customer Code', key: 'customerCode', value: project.customerCode, readOnly: true },
-    ]} />
-    <DetailsSection title="Organization and Costing" editing={editing} onChange={onChange} fields={[
+    ]} />}
+    <DetailsSection canEdit={canEdit} refreshOptions={refreshOptions} refreshPaymentTerms={refreshPaymentTerms} title="Organization and Costing" editing={editing} onChange={onChange} fields={[
       { label: 'Contracting Company Code', key: 'contractingCompanyCode', value: project.contractingCompanyCode, displayValue: nameFromDisplayValue(project.contractingCompanyCode), options: options(masterData?.companyCodes) },
       { label: 'BU Name', key: 'buName', value: project.buName, displayValue: nameFromDisplayValue(project.buName), readOnly: true },
-      { label: 'Profit Center', key: 'profitCenter', value: project.profitCenter, displayValue: nameFromDisplayValue(project.profitCenter), options: options(sbuOptions) },
+      { label: 'SBU Name', key: 'profitCenter', value: project.profitCenter, displayValue: nameFromDisplayValue(project.profitCenter), readOnly: true },
       { label: 'Cost Center', key: 'costCenter', value: project.costCenter, displayValue: nameFromDisplayValue(project.costCenter), readOnly: true },
       { label: 'Project Currency', key: 'currency', value: project.currency, options: options(masterData?.currencies) },
     ]} />
-    <DetailsSection title="Project Foundation" editing={editing} onChange={onChange} fields={[
-      { label: 'Project ID', key: 'id', value: project.id, readOnly: true },
-      { label: 'Project Name', key: 'name', value: project.name },
-      { label: 'Project Nature', key: 'projectNature', value: project.projectNature, options: options(masterData?.projectNatures) },
-      { label: 'Billability', key: 'billability', value: project.billability, options: options(masterData?.billability) },
-      { label: 'Project Manager', key: 'projectManagerExternalId', value: project.projectManagerExternalId, displayValue: project.manager, options: managerOptions, readOnly: true },
-      { label: 'Project Category', key: 'category', value: project.category, options: options(masterData?.projectCategories) },
-      { label: 'Type of Project', key: 'typeOfProject', value: project.typeOfProject, displayValue: projectTypeName, options: projectTypeOptions },
-      { label: 'Project Start Date', key: 'startDate', value: project.startDate, type: 'date' },
-      { label: 'Project End Date', key: 'endDate', value: project.endDate, type: 'date' },
-      { label: 'Stage', key: 'stage', value: currentStage, displayValue: projectStageName(currentStage), options: projectStages },
-      { label: 'Expense Booking Allowed', key: 'expenseBookingAllowed', value: project.expenseBookingAllowed, options: yesNoOptions },
-      { label: 'Overtime Allowed', key: 'overtimeAllowed', value: project.overtimeAllowed, options: yesNoOptions },
-      { label: 'Project Billable Daily Hours', key: 'projectBillableDailyHours', value: hoursValue, displayValue: hoursDisplay, options: PROJECT_BILLABLE_HOURS_OPTIONS },
-      { label: 'Payment Terms', key: 'paymentTerms', value: project.paymentTerms, displayValue: paymentTermsName, options: paymentTermOptions },
-      { label: 'SOW Status', key: 'sowStatus', value: project.sowStatus, options: sowStatusOptions },
-      { label: 'End Customer', key: 'endCustomer', value: project.endCustomer },
-      { label: 'Public Project', key: 'publicProject', value: project.publicProject, options: yesNoOptions },
-      { label: 'Restrict Unstaffed Posting', key: 'restrictTimePosting', value: yesNoValue(project.restrictTimePosting), options: yesNoOptions },
-      { label: 'Use Project Billing (New)', key: 'useProjectBilling', value: yesNoValue(project.useProjectBilling), readOnly: true },
-    ]} />
+    <DetailsSection canEdit={canEdit} refreshOptions={refreshOptions} refreshPaymentTerms={refreshPaymentTerms} title="Project Foundation" editing={editing} onChange={onChange} fields={
+      internal ? foundationFields.filter(field => internalFoundationKeys.includes(field.key)) : foundationFields
+    } />
   </>
 }
 
-function ProjectDetails({ data, plannedSummary, soldRevenueOverride }: { data: ProjectWorkspaceResponse; plannedSummary?: { effort: number; cost: number; revenue: number }; soldRevenueOverride?: number; editing: boolean; onChange: (key: keyof ProjectWorkspaceResponse['project'], value: string) => void }) {
+function ProjectDetails({ data, plannedSummary, soldRevenueOverride, hideRevenue }: { hideRevenue: boolean; data: ProjectWorkspaceResponse; plannedSummary?: { effort: number; cost: number; revenue: number }; soldRevenueOverride?: number; editing: boolean; onChange: (key: keyof ProjectWorkspaceResponse['project'], value: string) => void }) {
   const project = data.project
   const sapEffort = Number(project.plannedEffort)
   const sapCost = Number(project.plannedCost)
@@ -690,16 +766,16 @@ function ProjectDetails({ data, plannedSummary, soldRevenueOverride }: { data: P
   const margin = plannedRevenue > 0 ? ((plannedRevenue - plannedCost) / plannedRevenue) * 100 : 0
   const currency = codeFromDisplayValue(project.currency)
   const summaryGroups = [
-    [['Customer', project.customer || project.customerCode || '-'], ['Duration', `${project.startDate || '-'} - ${project.endDate || '-'}`], ['Project Manager', project.manager || project.projectManagerExternalId || '-']],
-    [['Effort (Planned)', `${plannedEffort.toLocaleString()} h`], ['Cost (Planned)', compactBudgetMoney(plannedCost, currency)], ['Revenue (Planned)', compactBudgetMoney(plannedRevenue, currency)]],
-    [['Revenue (Sold)', compactBudgetMoney(revenueSold, currency)], ['Margin (Sold)', formatMargin(marginSold)], ['Stage', projectStageName(project.status || project.stage)]],
+    [...(hideRevenue ? [] : [['Customer', project.customer || project.customerCode || '-']]), ['Duration', `${project.startDate || '-'} - ${project.endDate || '-'}`], ['Project Manager', project.manager || project.projectManagerExternalId || '-']],
+    [['Effort (Planned)', `${plannedEffort.toLocaleString()} h`], ['Cost (Planned)', compactBudgetMoney(plannedCost, currency)], ...(hideRevenue ? [] : [['Revenue (Planned)', compactBudgetMoney(plannedRevenue, currency)]])],
+    [...(hideRevenue ? [] : [['Revenue (Sold)', compactBudgetMoney(revenueSold, currency)], ['Margin (Sold)', formatMargin(marginSold)]]), ['Stage', projectStageName(project.status || project.stage)]],
   ]
 
   return <div className="sap-project-details">
     <div className="sap-project-header-panel">
       <div className="sap-project-headline-row">
         <h1 className="sap-project-title">{project.name || 'Project Details'} ({project.id || '-'})</h1>
-        <div className={`sap-planned-margin ${margin < 0 ? 'negative' : ''}`}><strong title={formatMargin(margin, 2)}>{formatMargin(margin, 2)}</strong><span>Margin (Planned)</span></div>
+        {!hideRevenue && <div className={`sap-planned-margin ${margin < 0 ? 'negative' : ''}`}><strong title={formatMargin(margin, 2)}>{formatMargin(margin, 2)}</strong><span>Margin (Planned)</span></div>}
       </div>
       <div className="sap-summary-groups">
         {summaryGroups.map((group, groupIndex) => <div className="sap-summary-group" key={groupIndex}>{group.map(([label, value]) => { const fullValue = label === 'Cost (Planned)' ? billingMoney(plannedCost, currency) : label === 'Revenue (Planned)' ? billingMoney(plannedRevenue, currency) : label === 'Revenue (Sold)' ? billingMoney(revenueSold, currency) : label === 'Margin (Sold)' ? formatMargin(marginSold, 2) : undefined; return <div className="sap-summary-line" key={label}><span>{label}:</span> <strong title={fullValue} className={label === 'Customer' || label === 'Project Manager' ? 'sap-summary-link' : ''}>{value}</strong></div> })}</div>)}
@@ -723,11 +799,14 @@ const STANDARD_PROJECT_RESPONSIBILITY_ROLES = [
   { roleId: 'ZSAP_RL_001', roleName: 'PMO' },
 ]
 
+const removablePlanningRoles = new Set(['0SAP_RL_005', 'ZSAP_RL_003', 'ZSAP_RL_002', 'ZSAP_RL_001'])
+const isRemovablePlanningRole = (roleId: string) => removablePlanningRoles.has(roleId.trim().toUpperCase())
+
 function isPlanningResponsibilityLocked(roleId: string) {
   return ['0SAP_RL_007', '0SAP_RL_006', 'YP_RL_0001'].includes(roleId.trim().toUpperCase())
 }
 
-function ProjectResponsibilities({ items, editing = false, locked = false, planning, roles = [], partners = [], workforce, onPartnerChange }: { items: ProjectWorkspaceResponse['responsibilities']; editing?: boolean; locked?: boolean; planning: boolean; roles?: Array<{ code: string; name: string }>; partners?: BusinessPartnerOption[]; workforce: WorkforcePerson[]; onPartnerChange?: (roleId: string, workerId: string) => void }) {
+function ProjectResponsibilities({ items, refreshOptions, editing = false, locked = false, planning, roles = [], partners = [], workforce, onPartnerChange, onRemove }: { refreshOptions: () => void; items: ProjectWorkspaceResponse['responsibilities']; editing?: boolean; locked?: boolean; planning: boolean; roles?: Array<{ code: string; name: string }>; partners?: BusinessPartnerOption[]; workforce: WorkforcePerson[]; onPartnerChange?: (roleId: string, workerId: string) => void; onRemove?: (roleId: string) => void }) {
   const [pickerRoleId, setPickerRoleId] = useState<string | null>(null)
   const [newRoleId, setNewRoleId] = useState<string | null>(null)
   const existingByRole = new Map(items.map(item => [item.roleId.trim().toLowerCase(), item]))
@@ -768,8 +847,9 @@ function ProjectResponsibilities({ items, editing = false, locked = false, plann
           const roleName = item.roleName || item.roleId || '-'
           const workerName = item.workerName || item.workerId
           const rowLocked = locked || (planning && isPlanningResponsibilityLocked(item.roleId))
+          const canRemove = editing && planning && !rowLocked && Boolean(onRemove) && isRemovablePlanningRole(item.roleId)
           return (
-            <div className={`project-responsibility-row${item.workerId ? '' : ' unassigned'}`} key={`${item.roleId}-${index}`}>
+            <div className={`project-responsibility-row${item.workerId ? '' : ' unassigned'}${canRemove ? ' has-remove' : ''}`} key={`${item.roleId}-${index}`}>
               <input readOnly disabled={rowLocked} value={roleName} />
               {editing && !rowLocked ? (
                 <button
@@ -777,11 +857,12 @@ function ProjectResponsibilities({ items, editing = false, locked = false, plann
                   className="business-partner-trigger"
                   aria-haspopup="dialog"
                   aria-label={`Select Business Partner for ${roleName}${workerName ? `, currently ${workerName}` : ''}`}
-                  onClick={() => setPickerRoleId(item.roleId)}
+                  onClick={() => { setPickerRoleId(item.roleId); refreshOptions() }}
                 >
                   <span>{workerName || 'Select Business Partner'}</span>
                 </button>
               ) : <input readOnly disabled={rowLocked} value={workerName || 'Unassigned'} />}
+              {canRemove && <button type="button" className="responsibility-remove-icon" aria-label={`Remove ${roleName}`} onClick={() => onRemove?.(item.roleId)}>×</button>}
             </div>
           )
         })}
@@ -791,7 +872,7 @@ function ProjectResponsibilities({ items, editing = false, locked = false, plann
               <option value="">Select Role</option>
               {missingRoles.map(([roleId, roleName]) => <option key={roleId} value={roleId}>{roleName}</option>)}
             </select>
-            <button type="button" className="business-partner-trigger" aria-haspopup="dialog" disabled={!newRoleId} onClick={() => setPickerRoleId(newRoleId)}>
+            <button type="button" className="business-partner-trigger" aria-haspopup="dialog" disabled={!newRoleId} onClick={() => { setPickerRoleId(newRoleId); refreshOptions() }}>
               Select Business Partner
             </button>
           </div>
@@ -882,7 +963,7 @@ function useSelectableRowNavigation() {
   return { cancel, schedule }
 }
 
-function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projectId, projectCurrency, projectCompanyCode, projectCostCenter, projectContext, serviceUnits, budgetSummaries, onBudgetSummariesChange, onWorkPackagesChange, editingMode }: { onOpen: (workPackage: SelectedWorkPackage) => void; onMessage: (state: DialogState) => void; existing: ProjectWorkspaceResponse['workPackages']; created: CreatedWorkPackage[]; setCreated: Dispatch<SetStateAction<CreatedWorkPackage[]>>; projectId: string; projectCurrency: string; projectCompanyCode: string; projectCostCenter: string; projectContext: Pick<ProjectWorkspaceResponse['project'], 'status' | 'stage' | 'startDate' | 'endDate' | 'blockedFunctions' | 'customerCode'>; serviceUnits: Option[]; budgetSummaries: Record<string, WorkPackageBudgetSummary>; onBudgetSummariesChange: Dispatch<SetStateAction<Record<string, WorkPackageBudgetSummary>>>; onWorkPackagesChange: (items: ProjectWorkspaceResponse['workPackages']) => void; editingMode: boolean }) {
+function WorkPackages({ internalProject, onOpen, onMessage, existing, created, setCreated, projectId, projectCurrency, projectCompanyCode, projectCostCenter, projectContext, serviceUnits, budgetSummaries, onBudgetSummariesChange, onWorkPackagesChange, editingMode }: { internalProject: boolean; onOpen: (workPackage: SelectedWorkPackage) => void; onMessage: (state: DialogState) => void; existing: ProjectWorkspaceResponse['workPackages']; created: CreatedWorkPackage[]; setCreated: Dispatch<SetStateAction<CreatedWorkPackage[]>>; projectId: string; projectCurrency: string; projectCompanyCode: string; projectCostCenter: string; projectContext: Pick<ProjectWorkspaceResponse['project'], 'status' | 'stage' | 'startDate' | 'endDate' | 'blockedFunctions' | 'customerCode'>; serviceUnits: Option[]; budgetSummaries: Record<string, WorkPackageBudgetSummary>; onBudgetSummariesChange: Dispatch<SetStateAction<Record<string, WorkPackageBudgetSummary>>>; onWorkPackagesChange: (items: ProjectWorkspaceResponse['workPackages']) => void; editingMode: boolean }) {
   const rowNavigation = useSelectableRowNavigation()
   const [openedWorkItems, setOpenedWorkItems] = useState<WorkPackageDemandDetailsResponse['workItems'] | null>(null)
   const [openedWorkPackageId, setOpenedWorkPackageId] = useState<string | null>(null)
@@ -924,7 +1005,16 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
   const update = <K extends keyof WorkPackageFormState>(key: K, value: WorkPackageFormState[K]) => setForm(current => ({ ...current, [key]: value }))
   const projectStartDate = dateInputValue(projectContext.startDate)
   const projectEndDate = dateInputValue(projectContext.endDate)
-  const openCreate = () => { setForm({ ...blankWorkPackage(), projectId, startDate: projectStartDate, endDate: projectEndDate }); setCreateOpen(true) }
+  const openCreate = () => { setForm({ ...blankWorkPackage(), type: internalProject ? 'resource' : '', projectId, startDate: projectStartDate, endDate: projectEndDate }); setCreateOpen(true) }
+  const downloadInternalWorkPackageTemplate = () => {
+    const sheet = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Description', 'Duration Start Date', 'Duration End Date', 'Work Item'],
+      ['Example work package', '', projectStartDate, projectEndDate, ''],
+    ])
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, sheet, 'Upload Data')
+    XLSX.writeFile(workbook, 'Internal_Work_Package_Upload.xlsx')
+  }
   const downloadBulkResult = (rows = bulkRows) => {
     const sourceBuffer = bulkWorkbookBuffer.current
     if (!sourceBuffer) {
@@ -1060,7 +1150,7 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
       const typeColumn = headers.indexOf('work package type')
       const rows = values.slice(1).map((source, rowIndex) => ({ source, sourceRow: rowIndex + 2 })).filter(({ source }) => source.some((value, index) => index !== typeColumn && String(value).trim())).map(({ source, sourceRow }) => {
         const rawType = String(pick(source, 'Work Package Type')).trim().toLowerCase()
-        const type: 'resource' | 'service' = rawType.includes('service') ? 'service' : 'resource'
+        const type: 'resource' | 'service' = !internalProject && rawType.includes('service') ? 'service' : 'resource'
         const service = String(pick(source, 'Service')).trim()
         const unit = serviceUnits.find(option => option.code.toLowerCase() === service.toLowerCase() || option.name.toLowerCase() === service.toLowerCase())
         const name = String(pick(source, 'Name')).trim()
@@ -1073,7 +1163,7 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
         const reason = resume ? String(pick(source, 'Reason')).trim() : ''
         let error = ''
         if (!name) error = 'Name is required.'
-        else if (!rawType.includes('resource') && !rawType.includes('service')) error = 'Select a valid Work Package Type.'
+        else if (!internalProject && !rawType.includes('resource') && !rawType.includes('service')) error = 'Select a valid Work Package Type.'
         else if (!startDate || !endDate) error = 'Start and end dates are required and must be valid.'
         else if (startDate < projectStartDate || endDate > projectEndDate || endDate < startDate) error = 'Dates must be within the project duration and end on or after start.'
         else if (type === 'service' && !unit) error = 'Service must match a valid service unit code or name.'
@@ -1226,15 +1316,16 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
     setCopying(true)
     try {
       const sourceDetails = await projectService.getWorkPackageDemandDetails({ projectId, id: selectedCopySource.id, name: selectedCopySource.name, type: selectedCopySource.type })
+      const targetType = !internalProject && selectedCopySource.type === 'service' ? 'service' : 'resource'
       const createdPackage = await projectService.createWorkPackage({
         projectId,
-        type: selectedCopySource.type === 'service' ? 'service' : 'resource',
+        type: targetType,
         workPackageName: copyForm.name.trim(),
         description: copyForm.description,
         startDate: copyForm.startDate,
         endDate: copyForm.endDate,
-        unitId: selectedCopySource.unitId || '',
-        unitQuantity: selectedCopySource.unitQuantity || '',
+        unitId: internalProject ? '' : selectedCopySource.unitId || '',
+        unitQuantity: internalProject ? '' : selectedCopySource.unitQuantity || '',
       })
       const failedSections: string[] = []
       if (copyOptions.workItem) {
@@ -1259,7 +1350,7 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
             projectId,
             workPackageId: createdPackage.workPackageId,
             workPackageName: copyForm.name.trim(),
-            workPackageType: selectedCopySource.type,
+            workPackageType: targetType,
             copyExisting: true,
             requestedWorker,
             resourceDemandId: undefined,
@@ -1270,8 +1361,8 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
           })
         } catch { failedSections.push(demand.type === 'team' ? 'Team / Requested Resources' : demand.type === 'additional' ? 'Additional Resources' : 'Expenses') }
       }
-      setCreated(current => [...current, { id: createdPackage.workPackageId, name: copyForm.name.trim(), description: copyForm.description, type: selectedCopySource.type, startDate: copyForm.startDate, endDate: copyForm.endDate, unitId: selectedCopySource.unitId || '', unitQuantity: selectedCopySource.unitQuantity || '' }])
-      setDrafts(current => ({ ...current, [createdPackage.workPackageId]: { name: copyForm.name.trim(), description: copyForm.description, startDate: copyForm.startDate, endDate: copyForm.endDate, unitQuantity: selectedCopySource.unitQuantity || '' } }))
+      setCreated(current => [...current, { id: createdPackage.workPackageId, name: copyForm.name.trim(), description: copyForm.description, type: targetType, startDate: copyForm.startDate, endDate: copyForm.endDate, unitId: internalProject ? '' : selectedCopySource.unitId || '', unitQuantity: internalProject ? '' : selectedCopySource.unitQuantity || '' }])
+      setDrafts(current => ({ ...current, [createdPackage.workPackageId]: { name: copyForm.name.trim(), description: copyForm.description, startDate: copyForm.startDate, endDate: copyForm.endDate, unitQuantity: internalProject ? '' : selectedCopySource.unitQuantity || '' } }))
       setCopyOpen(false)
       const unsupported = [copyOptions.blockedFunctions ? 'Blocked Functions' : '', copyOptions.attachments ? 'Attachments' : ''].filter(Boolean)
       const incomplete = [...new Set([...failedSections, ...unsupported])]
@@ -1291,7 +1382,10 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
   }, [existing, created, projectId, projectCurrency, onBudgetSummariesChange])
   const resourcePackages = all.filter(item => item.type === 'resource')
   const servicePackages = all.filter(item => item.type === 'service')
-  const orderedColumns = columnOrder.map(key => budgetColumns.find(column => column.key === key)!).filter(Boolean)
+  const availableBudgetColumns = internalProject
+    ? budgetColumns.filter(column => !['revenue', 'margin', 'type', 'service', 'quantity'].includes(column.key))
+    : budgetColumns
+  const orderedColumns = columnOrder.flatMap(key => availableBudgetColumns.filter(column => column.key === key))
   const shownColumns = orderedColumns.filter(column => visibleColumns.includes(column.key))
   // Reserve more space for the two date controls while editing. The default
   // display widths leave the dates too narrow once the selection radio column
@@ -1504,7 +1598,7 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
     if (column === 'information') return <span className="work-package-open" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7" /></svg></span>
     return '-'
   }
-  const renderRows = (items: typeof all, label: string) => <><tr className="budget-group-row"><td colSpan={shownColumns.length + (editing ? 1 : 0)}>{label}</td></tr>{items.map(item => <tr key={item.id} className={`work-package-row${selectedCopyId === item.id ? ' budget-row-selected' : ''}`} tabIndex={0} onClick={event => rowNavigation.schedule(event, () => openDetails(item))} onDoubleClick={rowNavigation.cancel} onContextMenu={rowNavigation.cancel} onKeyDown={event => onRowKeyDown(event, item)} aria-label={`Open details for work package ${item.name}, ${item.id}`}>{editing && <td className="budget-row-select"><input type="radio" name={`work-package-copy-${projectId}`} checked={selectedCopyId === item.id} onClick={event => event.stopPropagation()} onChange={() => setSelectedCopyId(item.id)} aria-label={`Select ${item.name} to copy`} /></td>}{shownColumns.map(column => <td key={column.key} className={column.key === 'duration' ? 'budget-duration' : column.key === 'information' ? 'work-package-open' : numericBudgetColumns.has(column.key) ? `budget-numeric${column.key === 'cost' || column.key === 'revenue' ? ' budget-amount' : ''}` : undefined}>{renderCell(column.key, item)}</td>)}</tr>)}</>
+  const renderRows = (items: typeof all, label?: string) => <>{label && <tr className="budget-group-row"><td colSpan={shownColumns.length + (editing ? 1 : 0)}>{label}</td></tr>}{items.map(item => <tr key={item.id} className={`work-package-row${selectedCopyId === item.id ? ' budget-row-selected' : ''}`} tabIndex={0} onClick={event => rowNavigation.schedule(event, () => openDetails(item))} onDoubleClick={rowNavigation.cancel} onContextMenu={rowNavigation.cancel} onKeyDown={event => onRowKeyDown(event, item)} aria-label={`Open details for work package ${item.name}, ${item.id}`}>{editing && <td className="budget-row-select"><input type="radio" name={`work-package-copy-${projectId}`} checked={selectedCopyId === item.id} onClick={event => event.stopPropagation()} onChange={() => setSelectedCopyId(item.id)} aria-label={`Select ${item.name} to copy`} /></td>}{shownColumns.map(column => <td key={column.key} className={column.key === 'duration' ? 'budget-duration' : column.key === 'information' ? 'work-package-open' : numericBudgetColumns.has(column.key) ? `budget-numeric${column.key === 'cost' || column.key === 'revenue' ? ' budget-amount' : ''}` : undefined}>{renderCell(column.key, item)}</td>)}</tr>)}</>
   const renderChoice = (column: { key: BudgetColumnKey; label: string }) => <div className={`column-choice${visibleColumns.includes(column.key) ? ' selected' : ''}${draggedColumn === column.key ? ' dragging' : ''}`} key={column.key} draggable onDragStart={() => setDraggedColumn(column.key)} onDragEnd={() => setDraggedColumn(null)} onDragOver={event => event.preventDefault()} onDrop={() => { if (draggedColumn) moveColumn(draggedColumn, column.key); setDraggedColumn(null) }}><span className="column-drag-handle" aria-hidden="true">â‹®â‹®</span><label><input type="checkbox" checked={visibleColumns.includes(column.key)} onChange={() => toggleColumn(column.key)} /><span>{column.label}</span></label></div>
 	const openDetails = (item: { id: string; wbsElementExternalID?: string; name: string; description?: string; type: string; startDate?: string; endDate?: string; unitId?: string; unitQuantity?: string }) => {
     rowNavigation.cancel()
@@ -1520,22 +1614,22 @@ function WorkPackages({ onOpen, onMessage, existing, created, setCreated, projec
   }
   return <>
     <div className="card budget-work-packages">
-      <div className="card-header"><h2>Work packages <span className="work-package-count">({all.length})</span></h2><div className="work-package-actions">{editing && <button className="primary" type="button" onClick={openCreate}>Create</button>}{editing && <button className="secondary" type="button" onClick={() => { setBulkRows([]); setBulkProgress(0); setBulkOpen(true) }}>Workpackages Bulk Upload</button>}{editing && <button className="secondary" type="button" onClick={openDemandBulkUpload}>Demand Set Bulk Upload</button>}{editing && <button className="secondary" type="button" onClick={openCopy} disabled={!selectedCopySource || deletingWorkPackage}>Copy</button>}{editing && <button className="secondary" type="button" onClick={confirmDeleteWorkPackage} disabled={!selectedCopySource || deletingWorkPackage}>{deletingWorkPackage ? 'Deleting...' : 'Delete'}</button>}<button className="billing-column-settings app-settings-button" type="button" onClick={openSettings} aria-label="Select and reorder budget fields" title="Table settings"><SettingsIcon /></button></div></div>
-      {all.length ? shownColumns.length ? <div className={`budget-table${editing ? ' editing' : ''}`}><DataTable headers={tableHeaders} headerClassNames={tableHeaderClasses} columnWidths={tableColumnWidths}>{resourcePackages.length > 0 && renderRows(resourcePackages, 'Resource Based (Time)')}{servicePackages.length > 0 && renderRows(servicePackages, 'Service Based (Unit)')}</DataTable></div> : <div className="billing-no-columns">Select at least one field from table settings.</div> : <div className="work-package-empty"><strong>No work packages found</strong><span>This SAP project has no work packages yet.</span></div>}
+      <div className="card-header"><h2>Work packages <span className="work-package-count">({all.length})</span></h2><div className="work-package-actions">{editing && <button className="primary" type="button" onClick={openCreate}>Create</button>}{editing && <button className="secondary" type="button" onClick={() => { setBulkRows([]); setBulkProgress(0); setBulkOpen(true) }}>Work Packages Bulk Upload</button>}{editing && <button className="secondary" type="button" onClick={openDemandBulkUpload}>Demand Set Bulk Upload</button>}{editing && <button className="secondary" type="button" onClick={openCopy} disabled={!selectedCopySource || deletingWorkPackage}>Copy</button>}{editing && <button className="secondary" type="button" onClick={confirmDeleteWorkPackage} disabled={!selectedCopySource || deletingWorkPackage}>{deletingWorkPackage ? 'Deleting...' : 'Delete'}</button>}<button className="billing-column-settings app-settings-button" type="button" onClick={openSettings} aria-label="Select and reorder budget fields" title="Table settings"><SettingsIcon /></button></div></div>
+      {all.length ? shownColumns.length ? <div className={`budget-table${editing ? ' editing' : ''}`}><DataTable headers={tableHeaders} headerClassNames={tableHeaderClasses} columnWidths={tableColumnWidths}>{internalProject ? renderRows(all) : <>{resourcePackages.length > 0 && renderRows(resourcePackages, 'Resource Based (Time)')}{servicePackages.length > 0 && renderRows(servicePackages, 'Service Based (Unit)')}</>}</DataTable></div> : <div className="billing-no-columns">Select at least one field from table settings.</div> : <div className="work-package-empty"><strong>No work packages found</strong><span>This SAP project has no work packages yet.</span></div>}
     </div>
 
-    {settingsOpen && <div className="column-modal-backdrop" role="presentation" onMouseDown={cancelSettings}><div className="column-modal billing-column-modal" role="dialog" aria-modal="true" aria-labelledby="budget-column-modal-title" onMouseDown={event => event.stopPropagation()}><div className="column-modal-header"><h2 id="budget-column-modal-title">Columns</h2><button className="column-reset" type="button" onClick={resetSettings}>Reset</button></div><div className="column-search"><input value={columnSearch} onChange={event => setColumnSearch(event.target.value)} placeholder="Search columns" autoFocus /><span aria-hidden="true">âŒ•</span></div><label className="column-select-all"><input type="checkbox" checked={visibleColumns.length === budgetColumns.length} onChange={event => setVisibleColumns(event.target.checked ? budgetColumns.map(column => column.key) : [])} /><strong>Select All</strong><span>Columns ({visibleColumns.length}/{budgetColumns.length})</span></label><div className="column-list">{searchedColumns.map(renderChoice)}{!searchedColumns.length && <div className="column-empty">No matching columns</div>}</div><div className="column-modal-actions"><button className="primary" type="button" onClick={() => setSettingsOpen(false)}>OK</button><button className="text-button" type="button" onClick={cancelSettings}>Cancel</button></div></div></div>}
+    {settingsOpen && <div className="column-modal-backdrop" role="presentation" onMouseDown={cancelSettings}><div className="column-modal billing-column-modal" role="dialog" aria-modal="true" aria-labelledby="budget-column-modal-title" onMouseDown={event => event.stopPropagation()}><div className="column-modal-header"><h2 id="budget-column-modal-title">Columns</h2><button className="column-reset" type="button" onClick={resetSettings}>Reset</button></div><div className="column-search"><input value={columnSearch} onChange={event => setColumnSearch(event.target.value)} placeholder="Search columns" autoFocus /><span aria-hidden="true">âŒ•</span></div><label className="column-select-all"><input type="checkbox" checked={shownColumns.length === availableBudgetColumns.length} onChange={event => setVisibleColumns(event.target.checked ? availableBudgetColumns.map(column => column.key) : [])} /><strong>Select All</strong><span>Columns ({shownColumns.length}/{availableBudgetColumns.length})</span></label><div className="column-list">{searchedColumns.map(renderChoice)}{!searchedColumns.length && <div className="column-empty">No matching columns</div>}</div><div className="column-modal-actions"><button className="primary" type="button" onClick={() => setSettingsOpen(false)}>OK</button><button className="text-button" type="button" onClick={cancelSettings}>Cancel</button></div></div></div>}
     {openedWorkItems && <div className="work-item-popover-backdrop" role="presentation" onMouseDown={() => { setOpenedWorkItems(null); setOpenedWorkPackageId(null) }}><div className="work-item-picker" style={{ top: workItemPopupPosition.top, left: workItemPopupPosition.left }} role="dialog" aria-modal="false" aria-labelledby="work-item-details-title" onMouseDown={event => event.stopPropagation()}><div className="work-item-picker-header"><strong id="work-item-details-title">Assigned</strong><button type="button" onClick={() => { setOpenedWorkItems(null); setOpenedWorkPackageId(null) }}>Close</button></div><div className="work-item-picker-subheading"><strong>Work Item List</strong></div><div className="work-item-picker-list">{openedWorkItems.map((workItem, index) => <div className="work-item-picker-option" key={`${workItem.workPackageId}-${workItem.workItem}-${index}`}><span>{workItem.workItemName || workItem.workItem || 'Work Item'}</span><small>{workItem.workItem || '-'}</small></div>)}</div>{editing && openedWorkPackageId && <div className="work-item-picker-actions"><button type="button" className="primary" onClick={() => { const item = all.find(value => value.id === openedWorkPackageId); if (item) openWorkItemEditor(item) }}>Edit</button></div>}</div></div>}
-    {bulkOpen && <div className="work-package-modal-backdrop" role="presentation" onMouseDown={() => !bulkWorking && setBulkOpen(false)}><div className={`work-package-modal bulk-work-package-modal${bulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bulk-work-package-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Budget</p><h2 id="bulk-work-package-title">Bulk upload work packages</h2></div><button type="button" className="text-button" onClick={() => setBulkOpen(false)} disabled={bulkWorking}>Close</button></div><div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={bulkWorking} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="secondary bulk-sample-download" href="/templates/Workpackage_Upload_Template_Rev8.xlsx" download="Workpackage_Upload_Template_Rev8.xlsx">↓ Download sample Excel template</a></div>{bulkRows.length > 0 && <><div className="bulk-preview-heading"><strong>{bulkRows.some(row => row.status) ? 'Results' : 'Preview'} ({bulkRows.length} rows)</strong><span>{bulkRows.some(row => row.status) ? `${bulkRows.filter(row => row.status === 'Success').length} succeeded · ${bulkRows.filter(row => row.status === 'Failed').length} failed · ${bulkRows.filter(row => row.status === 'Unknown').length} need verification` : 'Only the “Upload Data” sheet is processed. Failed rows in a result workbook can be uploaded again.'}</span></div><div className="bulk-preview-table"><table><thead><tr><th>Type</th><th>Name</th><th>Description</th><th>Start</th><th>End</th><th>Work Item</th><th>Service</th><th>Quantity</th>{bulkRows.some(row => row.status) ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{bulkRows.map((row, index) => <tr key={`${row.name}-${index}`}><td>{row.type === 'service' ? 'Service Based (Unit)' : 'Resource Based (Time)'}</td><td>{row.name || '—'}</td><td>{row.description || '—'}</td><td>{row.startDate || '—'}</td><td>{row.endDate || '—'}</td><td>{row.workItem || '—'}</td><td>{row.service || '—'}</td><td>{row.unitQuantity || '—'}</td>{bulkRows.some(value => value.status) ? <><td className={`bulk-result-status ${(row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason || '—'}</td></> : <td className={row.error ? 'invalid' : 'valid'}>{row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{bulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting work packages</strong><span>{bulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${bulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={() => setBulkOpen(false)} disabled={bulkWorking}>Cancel</button>{bulkRows.length > 0 && <><button type="button" className="secondary" onClick={() => downloadBulkResult()} disabled={bulkWorking}>Download results</button><button type="button" className="primary" onClick={() => void submitBulk()} disabled={bulkWorking || bulkRows.some(row => row.error)}>{bulkWorking ? 'Posting...' : 'Create work packages'}</button></>}</div></div></div>}
+    {bulkOpen && <div className="work-package-modal-backdrop" role="presentation" onMouseDown={() => !bulkWorking && setBulkOpen(false)}><div className={`work-package-modal bulk-work-package-modal${bulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bulk-work-package-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Budget</p><h2 id="bulk-work-package-title">Bulk upload work packages</h2></div><button type="button" className="text-button" onClick={() => setBulkOpen(false)} disabled={bulkWorking}>Close</button></div><div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={bulkWorking} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label>{internalProject ? <button className="secondary bulk-sample-download" type="button" onClick={downloadInternalWorkPackageTemplate}>↓ Download sample Excel template</button> : <a className="secondary bulk-sample-download" href="/templates/Workpackage_Upload_Template_Rev8.xlsx" download="Workpackage_Upload_Template_Rev8.xlsx">↓ Download sample Excel template</a>}</div>{bulkRows.length > 0 && <><div className="bulk-preview-heading"><strong>{bulkRows.some(row => row.status) ? 'Results' : 'Preview'} ({bulkRows.length} rows)</strong><span>{bulkRows.some(row => row.status) ? `${bulkRows.filter(row => row.status === 'Success').length} succeeded · ${bulkRows.filter(row => row.status === 'Failed').length} failed · ${bulkRows.filter(row => row.status === 'Unknown').length} need verification` : 'Only the “Upload Data” sheet is processed. Failed rows in a result workbook can be uploaded again.'}</span></div><div className="bulk-preview-table"><table><thead><tr>{!internalProject && <th>Type</th>}<th>Name</th><th>Description</th><th>Start</th><th>End</th><th>Work Item</th>{!internalProject && <><th>Service</th><th>Quantity</th></>}{bulkRows.some(row => row.status) ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{bulkRows.map((row, index) => <tr key={`${row.name}-${index}`}>{!internalProject && <td>{row.type === 'service' ? 'Service Based (Unit)' : 'Resource Based (Time)'}</td>}<td>{row.name || '—'}</td><td>{row.description || '—'}</td><td>{row.startDate || '—'}</td><td>{row.endDate || '—'}</td><td>{row.workItem || '—'}</td>{!internalProject && <><td>{row.service || '—'}</td><td>{row.unitQuantity || '—'}</td></>}{bulkRows.some(value => value.status) ? <><td className={`bulk-result-status ${(row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason || '—'}</td></> : <td className={row.error ? 'invalid' : 'valid'}>{row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{bulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting work packages</strong><span>{bulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${bulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={() => setBulkOpen(false)} disabled={bulkWorking}>Cancel</button>{bulkRows.length > 0 && <><button type="button" className="secondary" onClick={() => downloadBulkResult()} disabled={bulkWorking}>Download results</button><button type="button" className="primary" onClick={() => void submitBulk()} disabled={bulkWorking || bulkRows.some(row => row.error)}>{bulkWorking ? 'Posting...' : 'Create work packages'}</button></>}</div></div></div>}
     {demandBulkOpen && <div className="work-package-modal-backdrop" role="presentation" onMouseDown={() => !demandBulkWorking && setDemandBulkOpen(false)}><div className={`work-package-modal bulk-work-package-modal${demandBulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="demand-bulk-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Work package details</p><h2 id="demand-bulk-title">Demand Set Bulk Upload</h2></div><button type="button" className="text-button" onClick={() => setDemandBulkOpen(false)} disabled={demandBulkWorking}>Close</button></div><div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload demand Excel file</strong><small>Choose a completed demand template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={demandBulkWorking} onChange={event => { void parseDemandBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="secondary bulk-sample-download" href="/templates/Customer_Project_Demand_Upload_Template_Rev7.xlsx" download="Customer_Project_Demand_Upload_Template_Rev7.xlsx">↓ Download sample Excel template</a></div>{demandBulkRows.length > 0 && <><div className="bulk-preview-heading"><strong>{demandBulkRows.some(row => row.status) ? 'Results' : 'Preview'} ({demandBulkRows.length} rows)</strong><span>{demandBulkRows.some(row => row.status) ? `${demandBulkRows.filter(row => row.status === 'Success').length} succeeded · ${demandBulkRows.filter(row => row.status === 'Failed').length} failed · ${demandBulkRows.filter(row => row.status === 'Unknown').length} need verification` : 'Only the “Upload Data” sheet is posted. Failed rows from a result workbook can be uploaded again.'}</span></div><div className="bulk-preview-table"><table><thead><tr><th>Work Package ID</th><th>Work Package Name</th><th>Demand Type</th><th>Resource / Expense Type</th><th>Delivery Organization</th><th>Work Item</th><th>Planned Effort</th><th>Billing Category</th><th>Quantity</th><th>Cost</th><th>Revenue</th>{demandBulkRows.some(row => row.status) ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{demandBulkRows.map((row, index) => <tr key={`${row.sourceRow}-${index}`}><td>{row.workPackageId || '—'}</td><td>{row.workPackageName || '—'}</td><td>{row.demandType || '—'}</td><td>{row.resourceId || '—'}</td><td>{row.deliveryServiceOrg || '—'}</td><td>{row.workItem || '—'}</td><td>{row.plannedEffort || '—'}</td><td>{row.billingControlCategory || '—'}</td><td>{row.quantity || '—'}</td><td>{row.expenseCost || '—'}</td><td>{row.expenseRevenue || '—'}</td>{demandBulkRows.some(value => value.status) ? <><td className={`bulk-result-status ${(row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason || '—'}</td></> : <td className={row.error ? 'invalid' : 'valid'}>{row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{demandBulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting demand records</strong><span>{demandBulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${demandBulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={() => setDemandBulkOpen(false)} disabled={demandBulkWorking}>Cancel</button>{demandBulkRows.length > 0 && <><button type="button" className="secondary" onClick={() => downloadDemandBulkResult()} disabled={demandBulkWorking}>Download results</button><button type="button" className="primary" onClick={() => void submitDemandBulk()} disabled={demandBulkWorking || demandBulkRows.some(row => row.error)}>{demandBulkWorking ? 'Posting...' : demandBulkRows.some(row => row.status) ? 'Retry failed demands' : 'Create demands'}</button></>}</div></div></div>}
     {workItemTarget && <WorkItemAssignmentModal title={`Work Items: ${workItemTarget.name}`} options={budgetSummaries[workItemTarget.id]?.availableWorkItems || budgetSummaries[workItemTarget.id]?.workItems || []} selected={workItemSelection} search={workItemSearch} onSearch={setWorkItemSearch} onToggle={code => setWorkItemSelection(current => current.includes(code) ? current.filter(value => value !== code) : [...current, code])} onToggleAll={codes => setWorkItemSelection(codes)} onCancel={() => { if (!savingWorkItemAssignment) setWorkItemTarget(null) }} onApply={applyWorkItemSelection} saving={savingWorkItemAssignment} />}
     {copyOpen && <WorkPackageCopyModal form={copyForm} options={copyOptions} submitting={copying} projectStartDate={projectStartDate} projectEndDate={projectEndDate} onFormChange={(key, value) => setCopyForm(current => ({ ...current, [key]: value }))} onOptionChange={(key, value) => setCopyOptions(current => ({ ...current, [key]: value }))} onClose={() => setCopyOpen(false)} onSubmit={() => void copySelectedWorkPackage()} />}
-    {createOpen && <WorkPackageModal form={form} submitting={submitting} projectStartDate={projectStartDate} projectEndDate={projectEndDate} serviceUnits={serviceUnits} onClose={() => setCreateOpen(false)} onChange={update} onSubmit={submit} />}
+    {createOpen && <WorkPackageModal internalProject={internalProject} form={form} submitting={submitting} projectStartDate={projectStartDate} projectEndDate={projectEndDate} serviceUnits={serviceUnits} onClose={() => setCreateOpen(false)} onChange={update} onSubmit={submit} />}
   </>
 }
 
-function WorkPackageModal({ form, submitting, projectStartDate, projectEndDate, serviceUnits, onClose, onChange, onSubmit }: { form: WorkPackageFormState; submitting: boolean; projectStartDate: string; projectEndDate: string; serviceUnits: Option[]; onClose: () => void; onChange: <K extends keyof WorkPackageFormState>(key: K, value: WorkPackageFormState[K]) => void; onSubmit: () => void }) {
-  return <div className="work-package-modal-backdrop work-package-create-backdrop" role="presentation"><div className={`work-package-modal work-package-create-modal${form.type === 'service' ? ' work-package-create-service-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="work-package-title"><div className="work-package-modal-header"><div><h2 id="work-package-title">Create Work Package</h2></div></div><div className={`work-package-form-grid${form.type === 'service' ? ' service-work-package-grid' : ''}`}><div className="field"><label>Work Package Type <span className="required">*</span></label><select value={form.type} onChange={event => onChange('type', event.target.value as WorkPackageFormState['type'])} required><option value="">Select Work Package Type</option><option value="resource">Resource Based (Time)</option><option value="service">Service Based (Unit)</option></select></div><Field label="Work Package Name" value={form.workPackageName} onChange={value => onChange('workPackageName', value)} required /><Field label="Description" value={form.description} onChange={value => onChange('description', value)} /><Field label="Start Date" type="date" value={form.startDate} onChange={value => onChange('startDate', value)} min={projectStartDate} max={projectEndDate} required /><Field label="End Date" type="date" value={form.endDate || ''} onChange={value => onChange('endDate', value)} min={form.startDate || projectStartDate} max={projectEndDate} required />{form.type === 'service' && <><div className="field"><label>Service Unit <span className="required">*</span></label><select value={form.unitId || ''} onChange={event => onChange('unitId', event.target.value)} required><option value="">Select Service Unit</option>{serviceUnits.map(unit => <option key={unit.code} value={unit.code}>{unit.code} - {unit.name}</option>)}</select></div><Field label="Unit Quantity" type="number" value={form.unitQuantity || ''} onChange={value => onChange('unitQuantity', value)} /></>}</div><div className="form-actions"><button type="button" className="secondary" onClick={onClose} disabled={submitting}>Cancel</button><button type="button" className="primary" onClick={onSubmit} disabled={submitting || !form.type}>{submitting ? 'Creating...' : 'Create work package'}</button></div></div></div>
+function WorkPackageModal({ internalProject, form, submitting, projectStartDate, projectEndDate, serviceUnits, onClose, onChange, onSubmit }: { internalProject: boolean; form: WorkPackageFormState; submitting: boolean; projectStartDate: string; projectEndDate: string; serviceUnits: Option[]; onClose: () => void; onChange: <K extends keyof WorkPackageFormState>(key: K, value: WorkPackageFormState[K]) => void; onSubmit: () => void }) {
+  return <div className="work-package-modal-backdrop work-package-create-backdrop" role="presentation"><div className={`work-package-modal work-package-create-modal${form.type === 'service' ? ' work-package-create-service-modal' : ''}`} role="dialog" aria-modal="true" aria-labelledby="work-package-title"><div className="work-package-modal-header"><div><h2 id="work-package-title">Create Work Package</h2></div></div><div className={`work-package-form-grid${internalProject ? ' internal-work-package-create-grid' : form.type === 'service' ? ' service-work-package-grid' : ''}`}>{!internalProject && <div className="field"><label>Work Package Type <span className="required">*</span></label><select value={form.type} onChange={event => onChange('type', event.target.value as WorkPackageFormState['type'])} required><option value="">Select Work Package Type</option><option value="resource">Resource Based (Time)</option><option value="service">Service Based (Unit)</option></select></div>}<Field label="Work Package Name" value={form.workPackageName} onChange={value => onChange('workPackageName', value)} required /><Field label="Description" value={form.description} onChange={value => onChange('description', value)} /><Field label="Start Date" type="date" value={form.startDate} onChange={value => onChange('startDate', value)} min={projectStartDate} max={projectEndDate} required /><Field label="End Date" type="date" value={form.endDate || ''} onChange={value => onChange('endDate', value)} min={form.startDate || projectStartDate} max={projectEndDate} required />{form.type === 'service' && <><div className="field"><label>Service Unit <span className="required">*</span></label><select value={form.unitId || ''} onChange={event => onChange('unitId', event.target.value)} required><option value="">Select Service Unit</option>{serviceUnits.map(unit => <option key={unit.code} value={unit.code}>{unit.code} - {unit.name}</option>)}</select></div><Field label="Unit Quantity" type="number" value={form.unitQuantity || ''} onChange={value => onChange('unitQuantity', value)} /></>}</div><div className="form-actions"><button type="button" className="secondary" onClick={onClose} disabled={submitting}>Cancel</button><button type="button" className="primary" onClick={onSubmit} disabled={submitting || !form.type}>{submitting ? 'Creating...' : 'Create work package'}</button></div></div></div>
 }
 function WorkPackageCopyModal({ form, options, submitting, projectStartDate, projectEndDate, onFormChange, onOptionChange, onClose, onSubmit }: { form: { name: string; description: string; startDate: string; endDate: string }; options: WorkPackageCopyOptions; submitting: boolean; projectStartDate: string; projectEndDate: string; onFormChange: (key: 'name' | 'description' | 'startDate' | 'endDate', value: string) => void; onOptionChange: (key: keyof WorkPackageCopyOptions, value: boolean) => void; onClose: () => void; onSubmit: () => void }) {
   const includeOptions: Array<{ key: keyof WorkPackageCopyOptions; label: string }> = [
@@ -1559,7 +1653,7 @@ function useProjectBilling(projectId: string, trackDeletedItems = false) {
   const [data, setData] = useState<ProjectBillingResponse | null>(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(true)
-  useEffect(() => { let cancelled = false; setLoading(true); setError(''); projectService.getBilling(projectId).then(result => { if (!cancelled) setData(result) }).catch(reason => { if (!cancelled) setError(reason instanceof ApiError ? reason.message : 'Unable to fetch billing details from SAP.') }).finally(() => { if (!cancelled) setLoading(false) }); return () => { cancelled = true } }, [projectId])
+  useEffect(() => { let cancelled = false; setLoading(true); setError(''); projectService.getBilling(projectId, true).then(result => { if (!cancelled) setData(result) }).catch(reason => { if (!cancelled) setError(reason instanceof ApiError ? reason.message : 'Unable to fetch billing details from SAP.') }).finally(() => { if (!cancelled) setLoading(false) }); return () => { cancelled = true } }, [projectId])
   useEffect(() => {
     const onBillingRefresh = (event: Event) => {
       const detail = (event as CustomEvent<{ projectId: string; billing: ProjectBillingResponse }>).detail
@@ -2211,6 +2305,9 @@ function BillingItemDetails({ projectId, contract, index, projectCurrency, editi
   const amountToBill = Number(contract.amountToBill)
   const scheduledAmount = contract.dueDates.reduce((total, row) => total + (Number(row.amount) || 0), 0)
   const remainingAmount = amountToBill - scheduledAmount
+  const remainingAmountFormatter = billingAmountFormatter(currency)
+  const zeroAmount = remainingAmountFormatter.format(0)
+  const isZeroRemainingAmount = remainingAmountFormatter.format(Math.abs(remainingAmount)) === zeroAmount
   const showRemainingAmount = contract.contractType.trim().toLowerCase() === 'fixed price'
     && contract.amountToBill.trim() !== '' && Number.isFinite(remainingAmount)
 
@@ -2218,8 +2315,8 @@ function BillingItemDetails({ projectId, contract, index, projectCurrency, editi
     <div className="billing-item-detail-summary">
       <div className="billing-item-detail-heading">
         <h2>Billing Item Details (Item {index + 1})</h2>
-        {showRemainingAmount && <div className="billing-item-remaining-amount">
-          <strong>{billingAmountFormatter(currency).format(remainingAmount)}</strong>
+        {showRemainingAmount && <div className={`billing-item-remaining-amount${isZeroRemainingAmount ? ' is-zero' : ''}`}>
+          <strong>{isZeroRemainingAmount ? zeroAmount : remainingAmountFormatter.format(remainingAmount)}</strong>
           <span>{currency} (Remaining Amount)</span>
         </div>}
       </div>

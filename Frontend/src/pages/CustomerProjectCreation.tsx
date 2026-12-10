@@ -4,6 +4,7 @@ import { ApiError } from '../config/api'
 import { PROJECT_BILLABLE_HOURS_OPTIONS } from '../config/projectBillableHours'
 import {
   projectService,
+  type CreateProjectRequest,
   type CreateProjectResponse,
   type Option,
   type ProjectMasterData,
@@ -174,7 +175,8 @@ function getCreateErrorMessage(error: unknown) {
 }
 
 export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }: Props) {
-  const heading = kind === 'customer' ? 'Create Customer Project' : 'Create Internal Project'
+  const isInternal = kind === 'internal'
+  const heading = !isInternal ? 'Create Customer Project' : 'Create Internal Project'
   const [masterData, setMasterData] = useState<ProjectMasterData | null>(null)
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [responsibilities, setResponsibilities] = useState<ResponsibilityState[]>(() =>
@@ -206,7 +208,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
         setForm(current => ({
           ...current,
           projectCategory: '',
-          projectStage: data.defaults.projectStage || current.projectStage,
+          projectStage: kind === 'internal' ? 'P001' : data.defaults.projectStage || current.projectStage,
           projManagerExtId: data.defaults.projectManagerExtId || current.projManagerExtId,
           billability:
             data.defaults.billabilityByNature[current.projectNature] ||
@@ -227,11 +229,14 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     }
   }, [kind])
 
+  const billabilityDefaults = masterData?.defaults.billabilityByNature
+  const defaultBillability = billabilityDefaults?.[form.projectNature]
+  const masterDataReady = masterData !== null
   useEffect(() => {
-    if (!masterData) return
+    if (!masterDataReady) return
 
     if (!isCustomerRequired(form.projectNature)) {
-      const nextBillability = masterData.defaults.billabilityByNature[form.projectNature] || 'Non-Billable'
+      const nextBillability = defaultBillability || 'Non-Billable'
       setForm(current => ({
         ...current,
         billability: nextBillability,
@@ -244,13 +249,13 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
       return
     }
 
-    const nextBillability = masterData.defaults.billabilityByNature.COR || 'Billable'
+    const nextBillability = defaultBillability || 'Billable'
     setForm(current =>
       current.billability === nextBillability
         ? current
         : { ...current, billability: nextBillability },
     )
-  }, [form.projectNature, masterData])
+  }, [form.projectNature, masterDataReady, defaultBillability])
 
   useEffect(() => {
     if (!masterData || !form.customerGroupName) {
@@ -472,7 +477,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     }
 
     update('costCenter', selected.code)
-    const fallbackOrgId = masterData.orgIds[0]?.code || ''
+    const fallbackOrgId = isInternal ? '' : masterData.orgIds[0]?.code || ''
     const orgId = selected.orgId || fallbackOrgId
     update('orgId', orgId)
     setErrors(current => ({
@@ -532,6 +537,18 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     setErrors(current => ({ ...current, responsibilities: undefined }))
   }
 
+  const refreshMasterData = () => {
+    void projectService.getMasterData(true).then(setMasterData).catch(() => {
+      onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh master data from SAP.' })
+    })
+  }
+
+  const refreshWorkforce = () => {
+    void projectService.getWorkforce(true).then(data => setWorkforce(data.workforce || [])).catch(() => {
+      onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh workforce data from SAP.' })
+    })
+  }
+
   const openWorkforcePopup = (index: number) => {
     if (!responsibilities[index]?.projectRoleId) {
       setErrors(current => ({
@@ -541,10 +558,12 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
       return
     }
     setWorkforcePickerTarget(index)
+    refreshWorkforce()
   }
 
   const openProjectManagerPopup = () => {
     setWorkforcePickerTarget('project-manager')
+    refreshWorkforce()
   }
 
   const selectWorkforcePerson = (person: WorkforcePerson) => {
@@ -573,16 +592,23 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
   const validate = () => {
     const nextErrors: ErrorState = {}
 
-    if (!form.contractingCompanyCode) nextErrors.contractingCompanyCode = 'Please select a Contracting Company Code.'
-    if (!form.projectNature) nextErrors.projectNature = 'Please select a Project Nature.'
-    if (!form.billability) nextErrors.billability = 'Please select a Billability.'
+    if (!isInternal) {
+      if (!form.projectNature) nextErrors.projectNature = 'Please select a Project Nature.'
+      if (!form.billability) nextErrors.billability = 'Please select a Billability.'
+      if (!form.projectCategory) nextErrors.projectCategory = 'Project Category is required.'
+    }
+
     if (!form.projManagerExtId) nextErrors.projManagerExtId = 'Project Manager Ext ID is required.'
     if (!form.projectName) nextErrors.projectName = 'Project Name is required.'
+        if (!form.contractingCompanyCode) nextErrors.contractingCompanyCode = 'Please select a Contracting Company Code.'
     if (!form.buName) nextErrors.buName = 'Please select a BU Name.'
     if (!form.costCenter) nextErrors.costCenter = 'Please select a Cost Center.'
     if (!form.profitCenter) nextErrors.profitCenter = 'Please select an SBU Name.'
-    if (!form.orgId) nextErrors.orgId = 'Org ID is required.'
-    if (!form.projectCategory) nextErrors.projectCategory = 'Project Category is required.'
+    if (!form.orgId) {
+      nextErrors.orgId = isInternal && form.costCenter
+        ? `No Project Service Organization mapping was found for Cost Center ${form.costCenter}.`
+        : 'Org ID is required.'
+    }
     if (!form.currency) nextErrors.currency = 'Please select a Currency.'
     if (!form.startDate) nextErrors.startDate = 'Please select the Start Date.'
     if (!form.endDate) nextErrors.endDate = 'Please select the End Date.'
@@ -611,35 +637,39 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     return Object.keys(nextErrors).length === 0
   }
 
-  const buildRequest = (): { project: any; responsibilities: ResponsibilityInput[] } => ({
+  const buildRequest = (): CreateProjectRequest => ({
     project: {
-      YY1_ContractingCompan_Cpr: form.contractingCompanyCode,
-      YY1_ProjectNature_Cpr: form.projectNature,
-      YY1_Billability1_Cpr: form.billability,
-      YY1_ExpenseBookingAllo_Cpr: form.expenseBookingAllowed,
-      YY1_OvertimeAllowed_Cpr: form.overtimeAllowed,
-      YY1_ProjectBillableDai_Cpr: form.projectBillableDaily,
-      YY1_SOWStatus_Cpr: form.sowStatus,
       ProjManagerExtId: form.projManagerExtId,
       ProjectID: form.projectId,
       ProjectName: form.projectName,
       ProjectDesc: form.projectDescription,
       CostCenter: form.costCenter,
       ProfitCenter: form.profitCenter,
-      YY1_BUName_Cpr: masterData?.profitCenterGroups.find(group => group.code === form.buName)?.name || form.buName,
       OrgID: form.orgId,
-      YY1_CustomerGroupName_Cpr: form.customerGroupName,
-      YY1_CustomerGroupName_CprT: form.customerGroupName,
-      Customer: form.customerCode,
-      CustomerName: form.customerName,
-      YY1_EndCustomer_Cpr: form.endCustomer,
-      YY1_Paymentterms_Cpr: form.paymentTerms,
-      YY1_ProjectCategory_Cpr: form.projectCategory,
-      YY1_TypeofProject_Cpr: form.typeOfProject,
       Currency: form.currency,
       StartDate: form.startDate,
       EndDate: form.endDate,
       ProjectStage: form.projectStage,
+      YY1_BUName_Cpr: masterData?.profitCenterGroups.find(group => group.code === form.buName)?.name || form.buName,
+      ...(isInternal ? {
+        ProjectCategory: 'I',
+      } as const : {
+        YY1_ContractingCompan_Cpr: form.contractingCompanyCode,
+        YY1_ProjectNature_Cpr: form.projectNature,
+        YY1_Billability1_Cpr: form.billability,
+        YY1_ExpenseBookingAllo_Cpr: form.expenseBookingAllowed,
+        YY1_OvertimeAllowed_Cpr: form.overtimeAllowed,
+        YY1_ProjectBillableDai_Cpr: form.projectBillableDaily,
+        YY1_SOWStatus_Cpr: form.sowStatus,
+        YY1_CustomerGroupName_Cpr: form.customerGroupName,
+        YY1_CustomerGroupName_CprT: form.customerGroupName,
+        Customer: form.customerCode,
+        CustomerName: form.customerName,
+        YY1_EndCustomer_Cpr: form.endCustomer,
+        YY1_Paymentterms_Cpr: form.paymentTerms,
+        YY1_ProjectCategory_Cpr: form.projectCategory,
+        YY1_TypeofProject_Cpr: form.typeOfProject,
+      }),
     },
     responsibilities: responsibilities
       .filter(row => row.projectRoleId && row.businessPartnerId)
@@ -654,11 +684,12 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     setLastProjectId(result.projectId)
 
     const failed = result.failedResponsibilities || []
-    if (result.status === 'success' || (result.workItemWarning && failed.length === 0)) {
+    const warning = [result.buNameWarning, result.workItemWarning].filter(Boolean).join(' ')
+    if (result.status === 'success' || (warning && failed.length === 0)) {
       setRetryQueue([])
       setForm({
         ...EMPTY_FORM,
-        projectStage: masterData?.defaults.projectStage || '',
+        projectStage: isInternal ? 'P001' : masterData?.defaults.projectStage || '',
         projManagerExtId: masterData?.defaults.projectManagerExtId || '',
         billability: masterData?.defaults.billabilityByNature.COR || '',
       })
@@ -667,8 +698,8 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
       setCustomerOptions([])
       setPaymentTermsName('')
       setRetrying(false)
-      if (proceed) onCreated(result.projectId, result.workItemWarning)
-      else if (result.workItemWarning) onMessage({ type: 'warning', title: `Project ${result.projectId} created`, message: result.workItemWarning })
+      if (proceed) onCreated(result.projectId, warning || undefined)
+      else if (warning) onMessage({ type: 'warning', title: `Project ${result.projectId} created`, message: warning })
       else onMessage({ type: 'success', title: 'Project created', message: `Created project ID: ${result.projectId}`, copyText: result.projectId })
       return
     }
@@ -684,12 +715,13 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
     onMessage({
       type: 'warning',
       title: `Project ${result.projectId} created with partial completion`,
-      message: `Project creation succeeded, but some responsibilities failed.\n\n${formatFailureSummary(failed)}${result.workItemWarning ? `\n\n${result.workItemWarning}` : ''}`,
+      message: `Project creation succeeded, but some responsibilities failed.\n\n${formatFailureSummary(failed)}${warning ? `\n\n${warning}` : ''}`,
     })
   }
 
   const submit = async (proceed = true) => {
-    if (!validate()) return
+    if (submitting || !validate()) return
+    setWorkforcePickerTarget(null)
     setSubmitting(true)
     try {
       const payload = buildRequest()
@@ -763,6 +795,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
         </div>
       </div>
 
+      <fieldset className="creation-fields" disabled={submitting} aria-label="Project creation fields">
       <div className="creation-primary-sections">
       <section className="card project-section tone-ice project-foundation-section">
         <div className="section-head">
@@ -788,27 +821,32 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             disabled={masterDataLoading}
           />
 
-          <Field
-            label="Project Nature"
-            required
-            value={form.projectNature}
-            onChange={setNature}
-            options={PROJECT_NATURE_OPTIONS}
-            error={errors.projectNature}
-            disabled={masterDataLoading}
-            allowManual
-          />
+          {!isInternal && (
+            <>
+              <Field
+                label="Project Nature"
+                required
+                value={form.projectNature}
+                onChange={setNature}
+                options={PROJECT_NATURE_OPTIONS}
+                error={errors.projectNature}
+                disabled={masterDataLoading}
+                allowManual
+              />
 
-          <Field
-            label="Billability"
-            required
-            value={form.billability}
-            onChange={value => update('billability', value)}
-            options={mapOptions(masterData?.billability || [])}
-            error={errors.billability}
-            disabled={masterDataLoading || !isCustomerRequired(form.projectNature)}
-            allowManual
-          />
+              <Field
+                label="Billability"
+                required
+                value={form.billability}
+                onChange={value => update('billability', value)}
+                onOptionsOpen={refreshMasterData}
+                options={mapOptions(masterData?.billability || [])}
+                error={errors.billability}
+                disabled={masterDataLoading || !isCustomerRequired(form.projectNature)}
+                allowManual
+              />
+            </>
+          )}
 
           <div className="field project-field business-partner-selector">
             <label>
@@ -827,9 +865,11 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
           <Field
             label="Project Category"
             required
-            value={form.projectCategory}
+            value={isInternal ? 'Internal Project' : form.projectCategory}
             onChange={value => update('projectCategory', value)}
-            options={(masterData?.projectCategories || []).map(category => ({
+            readOnly={isInternal}
+            onOptionsOpen={refreshMasterData}
+            options={isInternal ? undefined : (masterData?.projectCategories || []).map(category => ({
               value: category.code,
               label: category.name?.trim() || category.code,
             }))}
@@ -837,13 +877,15 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             disabled={masterDataLoading}
           />
 
-          <Field
-            label="Type of Project"
-            value={form.typeOfProject}
-            onChange={value => update('typeOfProject', value)}
-            options={form.projectNature === 'COR' ? TYPE_OF_PROJECT_OPTIONS : form.projectNature ? NON_COR_TYPE_OF_PROJECT_OPTIONS : []}
-            disabled={masterDataLoading}
-          />
+          {!isInternal && (
+            <Field
+              label="Type of Project"
+              value={form.typeOfProject}
+              onChange={value => update('typeOfProject', value)}
+              options={form.projectNature === 'COR' ? TYPE_OF_PROJECT_OPTIONS : form.projectNature ? NON_COR_TYPE_OF_PROJECT_OPTIONS : []}
+              disabled={masterDataLoading}
+            />
+          )}
 
           <Field
             label="Project Start Date"
@@ -869,66 +911,76 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
           <Field
             label="Stage"
             required
-            value={form.projectStage}
+            value={isInternal ? 'P001' : form.projectStage}
             onChange={value => update('projectStage', value)}
-            options={(masterData?.projectStages || []).map(stage => ({
+            onOptionsOpen={refreshMasterData}
+            options={isInternal ? [{ value: 'P001', label: 'In Planning' }] : (masterData?.projectStages || []).map(stage => ({
               value: stage.code,
               label: stage.name?.trim() || stage.code,
             }))}
             error={errors.projectStage}
-            disabled={masterDataLoading || !lastProjectId}
+            disabled={masterDataLoading || isInternal || !lastProjectId}
             allowManual
           />
 
-          <Field
-            label="SOW Status"
-            value={form.sowStatus}
-            onChange={value => update('sowStatus', value)}
-            options={SOW_STATUS_OPTIONS}
-            disabled={masterDataLoading}
-          />
+          {!isInternal && (
+            <>
+              <Field
+                label="SOW Status"
+                value={form.sowStatus}
+                onChange={value => update('sowStatus', value)}
+                options={SOW_STATUS_OPTIONS}
+                disabled={masterDataLoading}
+              />
 
-          <Field
-            label="Expense Booking Allowed"
-            value={form.expenseBookingAllowed}
-            onChange={value => update('expenseBookingAllowed', value)}
-            options={YES_NO_OPTIONS}
-            disabled={masterDataLoading}
-          />
+              <Field
+                label="Expense Booking Allowed"
+                value={form.expenseBookingAllowed}
+                onChange={value => update('expenseBookingAllowed', value)}
+                options={YES_NO_OPTIONS}
+                disabled={masterDataLoading}
+              />
 
-          <Field
-            label="Overtime Allowed"
-            value={form.overtimeAllowed}
-            onChange={value => update('overtimeAllowed', value)}
-            options={YES_NO_OPTIONS}
-            disabled={masterDataLoading}
-          />
+              <Field
+                label="Overtime Allowed"
+                value={form.overtimeAllowed}
+                onChange={value => update('overtimeAllowed', value)}
+                options={YES_NO_OPTIONS}
+                disabled={masterDataLoading}
+              />
 
-          <Field
-            label="Project Billable Daily Hours"
-            value={form.projectBillableDaily}
-            onChange={value => update('projectBillableDaily', value)}
-            options={PROJECT_BILLABLE_HOURS_OPTIONS}
-            searchPlaceholder="Search or enter hours (8–12)..."
-            disabled={masterDataLoading}
-          />
+              <Field
+                label="Project Billable Daily Hours"
+                value={form.projectBillableDaily}
+                onChange={value => update('projectBillableDaily', value)}
+                options={PROJECT_BILLABLE_HOURS_OPTIONS}
+                searchPlaceholder="Search or enter hours (8–12)..."
+                disabled={masterDataLoading}
+              />
 
-          <Field
-            label="Payment Terms"
-            value={form.paymentTerms}
-            onChange={value => update('paymentTerms', value)}
-            options={orderedPaymentTermOptions}
-            error={errors.paymentTerms}
-            disabled={masterDataLoading || paymentTermsLoading || !form.customerCode || !form.contractingCompanyCode}
-          />
+              <Field
+                label="Payment Terms"
+                value={form.paymentTerms}
+                onChange={value => update('paymentTerms', value)}
+                onOptionsOpen={() => {
+                  void projectService.getPaymentTermOptions().then(setPaymentTermOptions).catch(() => {
+                    onMessage({ type: 'error', title: 'Refresh failed', message: 'Unable to refresh payment terms from SAP.' })
+                  })
+                }}
+                options={orderedPaymentTermOptions}
+                error={errors.paymentTerms}
+                disabled={masterDataLoading || paymentTermsLoading || !form.customerCode || !form.contractingCompanyCode}
+              />
 
-          <Field
-            label="End Customer"
-            value={form.endCustomer}
-            onChange={value => update('endCustomer', value)}
-            error={errors.endCustomer}
-            disabled={masterDataLoading}
-          />
+              <Field
+                label="End Customer"
+                value={form.endCustomer}
+                onChange={value => update('endCustomer', value)}
+                error={errors.endCustomer}
+                disabled={masterDataLoading}
+              />
+            </>
+          )}
 
         </div>
       </section>
@@ -945,6 +997,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             required
             value={form.contractingCompanyCode}
             onChange={setContractingCompany}
+            onOptionsOpen={refreshMasterData}
             options={contractingCompanyOptions
               .sort((first, second) => first.code.localeCompare(second.code, undefined, { numeric: true }))
               .map(company => ({
@@ -964,7 +1017,11 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             required
             value={form.buName}
             onChange={setBuName}
-            options={mapOptions(masterData?.profitCenterGroups || [])}
+            onOptionsOpen={refreshMasterData}
+            options={(masterData?.profitCenterGroups || []).map(group => ({
+              value: group.code,
+              label: isInternal ? group.name?.trim() || group.code : formatOptionLabel(group),
+            }))}
             error={errors.buName}
             disabled={masterDataLoading}
           />
@@ -974,6 +1031,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             required
             value={form.profitCenter}
             onChange={setProfitCenter}
+            onOptionsOpen={refreshMasterData}
             options={filteredProfitCenters.map(profitCenter => ({
               value: profitCenter.code,
               label: profitCenter.name.trim(),
@@ -988,6 +1046,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
               required
               value={form.costCenter}
               onChange={setCostCenter}
+              onOptionsOpen={refreshMasterData}
               options={filteredCostCenters.map(costCenter => ({
                 value: costCenter.code,
                 label: costCenter.name.trim(),
@@ -1002,7 +1061,11 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
             required
             value={form.currency}
             onChange={value => update('currency', value)}
-            options={mapOptions(masterData?.currencies || [])}
+            onOptionsOpen={refreshMasterData}
+            options={(masterData?.currencies || []).map(currency => ({
+              value: currency.code,
+              label: isInternal ? currency.name?.trim() || currency.code : formatOptionLabel(currency),
+            }))}
             error={errors.currency}
             disabled={masterDataLoading}
             allowManual
@@ -1011,53 +1074,57 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
         </div>
       </section>
 
-      <section className="card project-section tone-blush customer-context-section">
-        <div className="section-head">
-          <h2>Customer Context</h2>
-        </div>
+      {!isInternal && (
+        <section className="card project-section tone-blush customer-context-section">
+          <div className="section-head">
+            <h2>Customer Context</h2>
+          </div>
 
-        <div className="project-form-grid">
-          <Field
-            label="Customer Group Name"
-            value={form.customerGroupName}
-            onChange={value => {
-              setCustomerOptions([])
-              setForm(current => ({ ...current, customerGroupName: value, customerCode: '', customerName: '' }))
-              setErrors(current => ({ ...current, customerGroupName: undefined, customerCode: undefined, customerName: undefined }))
-            }}
-            options={[
-              { value: '', label: 'Select' },
-              ...(masterData?.customerGroups || []).map(group => ({
-                value: group.code,
-                label: group.name?.trim() || group.code,
-              })),
-            ]}
-            error={errors.customerGroupName}
-            disabled={masterDataLoading}
-          />
+          <div className="project-form-grid">
+            <Field
+              label="Customer Group Name"
+              value={form.customerGroupName}
+              onChange={value => {
+                setCustomerOptions([])
+                setForm(current => ({ ...current, customerGroupName: value, customerCode: '', customerName: '' }))
+                setErrors(current => ({ ...current, customerGroupName: undefined, customerCode: undefined, customerName: undefined }))
+              }}
+              onOptionsOpen={refreshMasterData}
+              options={[
+                { value: '', label: 'Select' },
+                ...(masterData?.customerGroups || []).map(group => ({
+                  value: group.code,
+                  label: group.name?.trim() || group.code,
+                })),
+              ]}
+              error={errors.customerGroupName}
+              disabled={masterDataLoading}
+            />
 
-          <Field
-            label="Customer Name"
-            required={isCustomerRequired(form.projectNature)}
-            value={form.customerCode}
-            onChange={setCustomerName}
-            options={customerOptions.map(option => ({ value: option.value, label: option.name }))}
-            error={errors.customerName}
-            disabled={masterDataLoading || !form.customerGroupName || (customersLoading && !form.customerCode)}
-          />
+            <Field
+              label="Customer Name"
+              required={isCustomerRequired(form.projectNature)}
+              value={form.customerCode}
+              onChange={setCustomerName}
+              onOptionsOpen={refreshMasterData}
+              options={customerOptions.map(option => ({ value: option.value, label: option.name }))}
+              error={errors.customerName}
+              disabled={masterDataLoading || !form.customerGroupName || (customersLoading && !form.customerCode)}
+            />
 
-          <Field
-            label="Customer Code"
-            required={isCustomerRequired(form.projectNature)}
-            value={form.customerCode}
-            onChange={() => undefined}
-            error={errors.customerCode}
-            disabled={masterDataLoading}
-            readOnly
-          />
+            <Field
+              label="Customer Code"
+              required={isCustomerRequired(form.projectNature)}
+              value={form.customerCode}
+              onChange={() => undefined}
+              error={errors.customerCode}
+              disabled={masterDataLoading}
+              readOnly
+            />
 
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
       </div>
 
       <section className="card project-section tone-ice project-description-section">
@@ -1099,6 +1166,7 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
                 label=""
                 value={row.projectRoleId}
                 onChange={value => updateResponsibility(index, 'projectRoleId', value)}
+                onOptionsOpen={refreshMasterData}
                 options={roleOptions
                   .filter(role => role.code === row.projectRoleId ||
                     !responsibilities.some(other => other.projectRoleId === role.code))
@@ -1142,6 +1210,8 @@ export function CustomerProjectCreation({ kind, onMessage, onCancel, onCreated }
 
         {errors.responsibilities && <p className="field-error project-screen-error">{errors.responsibilities}</p>}
       </section>
+
+      </fieldset>
 
       <section className="card project-submit-bar">
         <div>
@@ -1215,6 +1285,7 @@ type FieldProps = {
   label?: string
   value: string
   onChange: (value: string) => void
+  onOptionsOpen?: () => void
   onOpen?: () => void
   options?: FieldOption[]
   type?: string
@@ -1237,6 +1308,7 @@ function Field({
   label,
   value,
   onChange,
+  onOptionsOpen,
   onOpen,
   options,
   type = 'text',
@@ -1278,6 +1350,7 @@ function Field({
           value={value}
           onChange={onChange}
           options={options}
+          onOpen={onOptionsOpen}
           placeholder="Select"
           searchPlaceholder={searchPlaceholder}
           disabled={disabled || readOnly}

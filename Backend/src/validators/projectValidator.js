@@ -33,16 +33,22 @@ export function validateProjectCreateRequest(payload) {
 	}
 
 	const project = payload.project || {}
+	const isInternal = project.ProjectCategory === 'I'
 	const responsibilities = Array.isArray(payload.responsibilities) ? payload.responsibilities : []
 
-	if (!hasValue(project.YY1_ContractingCompan_Cpr)) {
-		errors.YY1_ContractingCompan_Cpr = 'Please select a Contracting Company Code.'
-	}
-	if (!hasValue(project.YY1_ProjectNature_Cpr)) {
-		errors.YY1_ProjectNature_Cpr = 'Please select a Project Nature.'
-	}
-	if (!hasValue(project.YY1_Billability1_Cpr)) {
-		errors.YY1_Billability1_Cpr = 'Please select a Billability.'
+	if (!isInternal) {
+		if (!hasValue(project.YY1_ContractingCompan_Cpr)) {
+			errors.YY1_ContractingCompan_Cpr = 'Please select a Contracting Company Code.'
+		}
+		if (!hasValue(project.YY1_ProjectNature_Cpr)) {
+			errors.YY1_ProjectNature_Cpr = 'Please select a Project Nature.'
+		}
+		if (!hasValue(project.YY1_Billability1_Cpr)) {
+			errors.YY1_Billability1_Cpr = 'Please select a Billability.'
+		}
+		if (!hasValue(project.YY1_ProjectCategory_Cpr)) {
+			errors.YY1_ProjectCategory_Cpr = 'Project Category is required.'
+		}
 	}
 	if (!hasValue(project.ProjManagerExtId)) {
 		errors.ProjManagerExtId = 'Project Manager Ext ID is required.'
@@ -54,13 +60,10 @@ export function validateProjectCreateRequest(payload) {
 		errors.CostCenter = 'Please select a Cost Center.'
 	}
 	if (!hasValue(project.ProfitCenter)) {
-		errors.ProfitCenter = 'Please select an SBU Name.'
+		errors.ProfitCenter = isInternal ? 'Please select a Profit Center.' : 'Please select an SBU Name.'
 	}
 	if (!hasValue(project.OrgID)) {
 		errors.OrgID = 'Org ID is required.'
-	}
-	if (!hasValue(project.YY1_ProjectCategory_Cpr)) {
-		errors.YY1_ProjectCategory_Cpr = 'Project Category is required.'
 	}
 	if (!hasValue(project.Currency)) {
 		errors.Currency = 'Please select a Currency.'
@@ -73,11 +76,13 @@ export function validateProjectCreateRequest(payload) {
 	}
 	const startDateMs = parseDateValue(project.StartDate)
 	const endDateMs = parseDateValue(project.EndDate)
+	if (isInternal && startDateMs === null && hasValue(project.StartDate)) errors.StartDate = 'Enter a valid Start Date.'
+	if (isInternal && endDateMs === null && hasValue(project.EndDate)) errors.EndDate = 'Enter a valid End Date.'
 	if (startDateMs !== null && endDateMs !== null && endDateMs < startDateMs) {
 		errors.EndDate = 'End Date must be greater than or equal to Start Date.'
 	}
 
-	if (project.YY1_ProjectNature_Cpr === 'COR') {
+	if (!isInternal && project.YY1_ProjectNature_Cpr === 'COR') {
 		if (!hasValue(project.Customer)) {
 			errors.Customer = 'Please select a Customer Code.'
 		}
