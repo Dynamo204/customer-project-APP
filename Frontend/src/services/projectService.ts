@@ -196,7 +196,8 @@ export type CreateWorkPackageResponse = {
 	failedWorkItems?: string[]
 }
 
-export type CreateWorkPackagesBatchResponse = { results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string; workPackageId: string }> }
+export type CreateWorkPackagesBatchResponse = { results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string; workPackageId: string; failedWorkItems?: string[] }> }
+export type UpdateWorkPackagesBatchResponse = { results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string; workPackageId: string }> }
 export type CreateDemandsBatchResponse = { results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string }> }
 
 export type UpdateWorkPackageRequest = {
@@ -306,6 +307,53 @@ export type CreateBillingPlanRequest = BillingPlanFields & {
 	billingPlanItems?: Array<BillingPlanFields & { billingPlanBillingDate: string }>
 }
 
+export type CreateBillingItemsBatchItem = {
+	billingType: BillingType
+	workPackageId: string
+	workPackageIds: string[]
+	expectedNetAmount: string
+	transactionCurrency?: string
+	salesOrderItem?: string
+	underlyingPurchaseOrderItem?: string
+	salesOrderItemText?: string
+}
+
+export type CreateBillingItemsBatchRequest = {
+	projectId: string
+	transactionCurrency: string
+	customerPurchaseOrderDate: string
+	customerReference?: string
+	customerReferenceDate?: string
+	items: CreateBillingItemsBatchItem[]
+}
+
+export type CreateBillingItemsBatchResponse = {
+	results: Array<{ status: 'success' | 'failed' | 'unknown'; reason: string; salesOrderItem: string; rawStatus?: number }>
+	salesOrderCreated?: boolean
+}
+
+export type CreateBillingDueDatesBatchItem = {
+	salesOrderItem: string
+	billingType: BillingType
+	billingPlanBillingDate: string
+	billingPlanItemUsage?: string
+	billingPlanItemDescription?: string
+	billingPlanAmount?: string
+	transactionCurrency?: string
+	billingPlanServiceStartDate?: string
+	billingPlanServiceEndDate?: string
+}
+
+export type CreateBillingDueDatesBatchRequest = {
+	projectId: string
+	transactionCurrency: string
+	items: CreateBillingDueDatesBatchItem[]
+}
+
+export type CreateBillingDueDatesBatchResponse = {
+	results: Array<{ status: 'success' | 'failed' | 'unknown'; reason: string; salesOrderItem: string; billingPlanItem: string; rawStatus?: number }>
+}
+
 export type BillingContract = {
 	billingInstructions?: string
 	id: string
@@ -373,7 +421,7 @@ export const projectService = {
 	getDemandOptions: (type: 'team' | 'additional') => request<Option[]>(`/api/projects/demand-options?type=${type}`),
 	getMasterData: (fresh = false) => {
 		if (!fresh) return request<ProjectMasterData>('/api/projects/master-data')
-		freshMasterDataRequest ??= request<ProjectMasterData>('/api/projects/master-data?fresh=true')
+		freshMasterDataRequest ??= request<ProjectMasterData>('/api/projects/master-data?refresh=true')
 			.finally(() => { freshMasterDataRequest = undefined })
 		return freshMasterDataRequest
 	},
@@ -437,6 +485,16 @@ export const projectService = {
 			method: 'POST',
 			body: JSON.stringify(payload),
 		}),
+	createBillingItemsBatch: (payload: CreateBillingItemsBatchRequest) =>
+		request<CreateBillingItemsBatchResponse>('/api/billing-plans/batch', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+	createBillingDueDatesBatch: (payload: CreateBillingDueDatesBatchRequest) =>
+		request<CreateBillingDueDatesBatchResponse>('/api/billing-plans/due-dates/batch', {
+			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
 	updateBillingPlanItem: (payload: { projectId: string; salesOrderItem: string; billingPlanItem?: string; sapPlanUri?: string; billingPlanBillingDate: string; transactionCurrency?: string; billingPlanItemDescription?: string; billingPlanItemUsage?: string; billingPlanAmount?: string; billingPlanServiceStartDate?: string; billingPlanServiceEndDate?: string }) =>
 		request<{ status: 'success'; message: string }>('/api/billing-plans', { method: 'PATCH', body: JSON.stringify(payload) }),
 	deleteBillingPlanItem: (payload: { projectId: string; salesOrderItem: string; billingPlanItem?: string; sapPlanUri?: string }) =>
@@ -460,9 +518,14 @@ export const projectService = {
 			method: 'POST',
 			body: JSON.stringify(payload),
 		}),
-	createWorkPackagesBatch: (payload: { projectId: string; workPackages: Array<Omit<CreateWorkPackageRequest, 'projectId'>> }) =>
+	createWorkPackagesBatch: (payload: { projectId: string; assignAllWorkItems?: boolean; workPackages: Array<Omit<CreateWorkPackageRequest, 'projectId'>> }) =>
 		request<CreateWorkPackagesBatchResponse>('/api/work-packages/batch', {
 			method: 'POST',
+			body: JSON.stringify(payload),
+		}),
+	updateWorkPackagesBatch: (payload: { projectId: string; updates: Array<UpdateWorkPackageRequest & { workPackageId: string }> }) =>
+		request<UpdateWorkPackagesBatchResponse>('/api/work-packages/batch', {
+			method: 'PATCH',
 			body: JSON.stringify(payload),
 		}),
 	createDemandsBatch: (payload: { projectId: string; demands: Array<Omit<CreateDemandRequest, 'projectId' | 'workPackageId' | 'workPackageName' | 'workPackageType'> & { workPackageId: string; workPackageName: string; workPackageType?: string }> }) =>
@@ -505,7 +568,7 @@ export const projectService = {
 			method: 'PATCH',
 			body: JSON.stringify(payload),
 		}),
-	recalculateDemandRevenueRates: (payload: { projectId: string; onlyTable507?: boolean; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type'] | 'service'; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string }> }) =>
+	recalculateDemandRevenueRates: (payload: { projectId: string; onlyTable507?: boolean; workPackageStartDate?: string; workPackageEndDate?: string; customer?: string; salesOrganization?: string; rows: Array<{ type: CreateDemandRequest['type'] | 'service'; material: string; deliveryServiceOrg: string; workItem: string; workPackage: string; workPackageStartDate?: string; workPackageEndDate?: string; billable?: boolean }> }) =>
 		request<{ rates: DemandRevenueRate[] }>('/api/demands/revenue-rates', {
 			method: 'POST',
 			body: JSON.stringify(payload),

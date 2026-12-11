@@ -116,7 +116,7 @@ export function createResultWorkbook(source: ArrayBuffer, rows: ResultRow[], opt
 function extendDimension(xml: string, lastRow: number, lastColumn = 10) {
   return xml.replace(/(<dimension\b[^>]*\bref=")([A-Z]+\d+:)?([A-Z]+)(\d+)("[^>]*\/?\s*>)/, (_match, prefix: string, start: string | undefined, endColumn: string, endRow: string, suffix: string) => {
     const existingColumn = [...endColumn].reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0)
-    const column = existingColumn >= lastColumn ? endColumn : columnName(lastColumn)
+    const column = existingColumn >= lastColumn ? endColumn : columnName(lastColumn - 1)
     return `${prefix}${start || 'A1:'}${column}${Math.max(Number(endRow), lastRow)}${suffix}`
   })
 }

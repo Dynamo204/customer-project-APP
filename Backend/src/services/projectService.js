@@ -264,9 +264,9 @@ export async function getDemandOptions(type) {
 
 let pendingMasterData
 
-export async function getMasterData({ fresh = false } = {}) {
-	if (fresh) return loadMasterData()
-	const cached = getCached('master-data')
+export async function getMasterData({ fresh = false, forceRefresh = false } = {}) {
+	if (fresh && !forceRefresh) return loadMasterData()
+	const cached = forceRefresh ? null : getCached('master-data')
 	if (cached) return cached
 
 	pendingMasterData ??= loadMasterData()
@@ -428,6 +428,9 @@ async function loadMasterData() {
 			.filter(costCenter => costCenter.companyCode)
 			.map(costCenter => ({ code: costCenter.companyCode, name: costCenter.companyCode }))),
 	)
+	const deliveryOrganizationDivisionsRaw = deliveryOrganizationDivisionsResult.status === 'fulfilled'
+		? deliveryOrganizationDivisionsResult.value
+		: []
 	const orgIdsFromServiceOrganizationMappings = normalizeUniqueByCode([
 		...serviceOrgTexts
 			.filter(item => !item.language || item.language.toUpperCase() === 'EN')
@@ -435,6 +438,10 @@ async function loadMasterData() {
 		...serviceOrgCostCenters.map(mapping => ({
 			code: mapping.orgId,
 			name: serviceOrgNamesByCode.get(String(mapping.orgId).trim()) || mapping.name || mapping.orgId,
+		})),
+		...deliveryOrganizationDivisionsRaw.map(item => ({
+			code: item.code,
+			name: serviceOrgNamesByCode.get(String(item.code).trim()) || item.code,
 		})),
 	])
 	const customerGroupsFromCustomerData = normalizeUniqueByCode(
@@ -466,12 +473,10 @@ async function loadMasterData() {
 		profitCenters: profitCentersWithHeads,
 		profitCenterGroups,
 		customers,
-		deliveryOrganizationDivisions: deliveryOrganizationDivisionsResult.status === 'fulfilled'
-			? deliveryOrganizationDivisionsResult.value.map(item => ({
-				...item,
-				name: serviceOrgNamesByCode.get(item.code) || item.code,
-			}))
-			: [],
+		deliveryOrganizationDivisions: deliveryOrganizationDivisionsRaw.map(item => ({
+			...item,
+			name: serviceOrgNamesByCode.get(item.code) || item.code,
+		})),
 		orgIds: orgIdsFromServiceOrganizationMappings.length
 			? orgIdsFromServiceOrganizationMappings
 			: readJsonEnv('ORG_IDS', DEFAULT_ORG_IDS),
@@ -620,7 +625,18 @@ export async function createWorkPackagesBatch(payload) {
 	const rows = Array.isArray(payload?.workPackages) ? payload.workPackages : []
 	if (!projectId || !rows.length) throw new Error('Project ID and at least one work package are required.')
 	return withWorkPackageBatchQueue(projectId, async () => {
-	let nextId = workPackageIdCache.get(projectId) || await sapProjectIntegration.generateWorkPackageId(projectId)
+	// Always read live next WorkPackageID from SAP to prevent stale cache collisions or skipped IDs.
+	const [initialNextId, availableWorkItemRecords] = await Promise.all([
+		sapProjectIntegration.generateWorkPackageId(projectId),
+		payload?.assignAllWorkItems === false
+			? Promise.resolve([])
+			: sapProjectIntegration.getWorkPackageWorkItems().catch(error => {
+				console.warn(`[SAP] Could not load work items for bulk work package creation on ${projectId}: ${error?.message || error}`)
+				return []
+			}),
+	])
+	const workItemsToAssign = selectableWorkItems(availableWorkItemRecords)
+	let nextId = initialNextId
 	const prefix = `${projectId}.1.`
 	const prepared = rows.map(row => {
 		const sequence = Number(String(nextId).slice(prefix.length))
@@ -642,7 +658,8 @@ export async function createWorkPackagesBatch(payload) {
 		}
 		return sapPayload
 	})
-	workPackageIdCache.set(projectId, nextId)
+	// Clear any stale cached ID for this project so subsequent operations always stay synced with SAP.
+	workPackageIdCache.delete(projectId)
 	const results = new Array(prepared.length)
 	// SAP serializes project-definition writes internally. Keep one batch active
 	// per project to avoid concurrent requests failing with project-definition errors.
@@ -688,7 +705,58 @@ export async function createWorkPackagesBatch(payload) {
 			for (const index of missingResponse) results[index] = { ...results[index], reason: `${results[index].reason} Verification lookup failed: ${error?.message || 'SAP lookup unavailable.'}` }
 		}
 	}
-	return results.map((result, index) => ({ ...result, workPackageId: prepared[index].WorkPackageID }))
+
+	// Auto-assign default selectable SAP Work Items to all newly created work packages via $batch (matching Manual Create).
+	const failedWorkItemsByRow = new Map()
+	if (workItemsToAssign.size > 0) {
+		const workItemPayloads = []
+		const workItemRowMeta = []
+		results.forEach((result, index) => {
+			if (result?.status !== 'success') return
+			const wp = prepared[index]
+			for (const [code, name] of workItemsToAssign) {
+				workItemPayloads.push({
+					ProjectID: projectId,
+					WorkPackageID: wp.WorkPackageID,
+					WorkPackageName: wp.WorkPackageName,
+					Workitem: code,
+					Workitemname: name,
+				})
+				workItemRowMeta.push({ rowIndex: index, code })
+			}
+		})
+		const wiBatchSize = 60
+		for (let offset = 0; offset < workItemPayloads.length; offset += wiBatchSize) {
+			const chunkPayloads = workItemPayloads.slice(offset, offset + wiBatchSize)
+			const chunkMeta = workItemRowMeta.slice(offset, offset + wiBatchSize)
+			try {
+				const wiOutcomes = await sapProjectIntegration.createWorkPackageWorkItemsBatch(chunkPayloads)
+				chunkMeta.forEach((meta, idx) => {
+					if (wiOutcomes[idx]?.status !== 'success') {
+						const list = failedWorkItemsByRow.get(meta.rowIndex) || []
+						list.push(meta.code)
+						failedWorkItemsByRow.set(meta.rowIndex, list)
+					}
+				})
+			} catch (error) {
+				console.warn(`[SAP] Bulk work item assignment batch failed on ${projectId}: ${error?.message || error}`)
+				chunkMeta.forEach(meta => {
+					const list = failedWorkItemsByRow.get(meta.rowIndex) || []
+					list.push(meta.code)
+					failedWorkItemsByRow.set(meta.rowIndex, list)
+				})
+			}
+		}
+	}
+
+	return results.map((result, index) => {
+		const failedWorkItems = failedWorkItemsByRow.get(index) || []
+		return {
+			...result,
+			workPackageId: prepared[index].WorkPackageID,
+			...(failedWorkItems.length ? { failedWorkItems } : {}),
+		}
+	})
 	})
 }
 
@@ -753,6 +821,53 @@ export async function updateWorkPackage(projectId, workPackageId, payload) {
 	})
 }
 
+export async function updateWorkPackagesBatch(payload) {
+	const projectId = String(payload?.projectId || '').trim()
+	const updates = Array.isArray(payload?.updates) ? payload.updates : []
+	if (!projectId || !updates.length) throw new Error('Project ID and at least one work package update are required.')
+	return withWorkPackageBatchQueue(projectId, async () => {
+		const prepared = updates.map(item => {
+			const sapPayload = {}
+			if (Object.hasOwn(item, 'name')) sapPayload.WorkPackageName = String(item.name ?? '').trim()
+			if (Object.hasOwn(item, 'description')) sapPayload.Description = String(item.description ?? '')
+			if (Object.hasOwn(item, 'startDate')) sapPayload.WPStartDate = toProjectDate(item.startDate)
+			if (Object.hasOwn(item, 'endDate')) sapPayload.WPEndDate = toProjectDate(item.endDate)
+			if (Object.hasOwn(item, 'unitId')) sapPayload.UnitId = String(item.unitId ?? '').trim()
+			if (Object.hasOwn(item, 'unitQuantity')) sapPayload.UnitQuantity = String(item.unitQuantity ?? '')
+			return {
+				projectId,
+				workPackageId: String(item.workPackageId || '').trim(),
+				workPackageName: String(item.workPackageName || '').trim(),
+				payload: sapPayload,
+			}
+		})
+		const results = new Array(prepared.length)
+		const batchSize = 50
+		let stopReason = ''
+		for (let offset = 0; offset < prepared.length; offset += batchSize) {
+			const chunk = prepared.slice(offset, offset + batchSize)
+			if (stopReason) {
+				chunk.forEach((_, idx) => { results[offset + idx] = { status: 'notAttempted', reason: stopReason } })
+				continue
+			}
+			try {
+				const outcomes = await sapProjectIntegration.updateWorkPackagesBatch(chunk)
+				chunk.forEach((_, idx) => {
+					results[offset + idx] = outcomes[idx] || { status: 'unknown', reason: 'SAP did not return a result for this update; verify in SAP before retrying.' }
+				})
+				if (outcomes.some(outcome => outcome?.status === 'failed' && /unable to read details of project definition/i.test(outcome.reason || ''))) {
+					stopReason = 'SAP could not read the project definition. Remaining updates were not sent.'
+				}
+			} catch (error) {
+				const reason = error?.message || 'SAP did not return a result for this update batch; verify in SAP before retrying.'
+				chunk.forEach((_, idx) => { results[offset + idx] = { status: 'unknown', reason } })
+				stopReason = 'The previous SAP update batch could not be verified. Remaining updates were not sent.'
+			}
+		}
+		return results.map((result, index) => ({ ...result, workPackageId: prepared[index].workPackageId }))
+	})
+}
+
 export async function deleteWorkPackage(projectId, workPackageId, workPackageName) {
 	const safeProjectId = String(projectId || '').trim()
 	const safeWorkPackageId = String(workPackageId || '').trim()
@@ -780,18 +895,18 @@ function toDemandSapPayload(payload) {
 
 	if (payload.type === 'team') {
 		const category = String(payload.billingControlCategory || '').trim().toLowerCase()
-		const billingControlCategory = payload.workPackageType === 'service' || category.includes('non') ? 'NON_BILL' : ' '
+		const billingControlCategory = category.includes('non') ? 'NON_BILL' : ' '
 		Object.assign(base, { Effort: normalizeTeamEffortForSap(payload.resourceId, payload.effort), Skills: payload.skills || '', DelvryServOrg: payload.deliveryServiceOrg, ExpenseRevenue: payload.expenseRevenue, BillingControlCategory: billingControlCategory })
 		if (String(payload.workitem || '').trim()) base.Workitem = payload.workitem.trim()
 	} else if (payload.type === 'additional') {
 		const category = String(payload.billingControlCategory || '').trim().toLowerCase()
-		const billingControlCategory = payload.workPackageType === 'service' || category.includes('non') ? 'NON_BILL' : ' '
+		const billingControlCategory = category.includes('non') ? 'NON_BILL' : ' '
 		Object.assign(base, { Effort: String(payload.effort), DelvryServOrg: payload.deliveryServiceOrg, ExpenseRevenue: String(payload.expenseRevenue || '0'), BillingControlCategory: billingControlCategory })
 		if (String(payload.unitOfMeasure || '').trim()) base.UnitOfMeasure = String(payload.unitOfMeasure).trim()
 		if (String(payload.workitem || '').trim()) base.Workitem = payload.workitem.trim()
 	} else {
 		const category = String(payload.billingControlCategory || '').trim().toLowerCase()
-		const billingControlCategory = payload.workPackageType === 'service' || category.includes('non') ? 'NON_BILL' : ' '
+		const billingControlCategory = category.includes('non') ? 'NON_BILL' : ' '
 		Object.assign(base, { BillingControlCategory: billingControlCategory, ExpenseCost: String(payload.expenseCost || '0'), ExpenseRevenue: String(payload.expenseRevenue || '0') })
 		if (String(payload.effort || '').trim()) base.Effort = String(payload.effort).trim()
 	}
@@ -822,8 +937,9 @@ export async function createDemandsBatch(payload) {
 		if (!String(demand.resourceId || '').trim()) throw new Error(`Row ${index + 1}: resource/service/expense type is required.`)
 		if (type === 'team' && (!Number.isFinite(Number(demand.effort)) || Number(demand.effort) <= 0)) throw new Error(`Row ${index + 1}: planned effort must be greater than zero.`)
 		if (type === 'additional' && (!Number.isFinite(Number(demand.effort)) || Number(demand.effort) <= 0)) throw new Error(`Row ${index + 1}: quantity must be greater than zero.`)
-		if (type === 'expense' && ((String(demand.expenseCost || '').trim() && (!Number.isFinite(Number(demand.expenseCost)) || Number(demand.expenseCost) < 0)) || (String(demand.expenseRevenue || '').trim() && (!Number.isFinite(Number(demand.expenseRevenue)) || Number(demand.expenseRevenue) < 0)))) throw new Error(`Row ${index + 1}: optional expense cost and revenue must be zero or greater.`)
-		if (type === 'team' && !String(demand.deliveryServiceOrg || '').trim()) throw new Error(`Row ${index + 1}: delivery organization is required for a Role.`)
+		if (type === 'expense' && (!String(demand.expenseCost || '').trim() || !Number.isFinite(Number(demand.expenseCost)) || Number(demand.expenseCost) <= 0)) throw new Error(`Row ${index + 1}: expense cost must be greater than zero.`)
+		if (type === 'expense' && String(demand.expenseRevenue || '').trim() && (!Number.isFinite(Number(demand.expenseRevenue)) || Number(demand.expenseRevenue) < 0)) throw new Error(`Row ${index + 1}: optional expense revenue must be zero or greater.`)
+		if ((type === 'team' || type === 'additional') && !String(demand.deliveryServiceOrg || '').trim()) throw new Error(`Row ${index + 1}: delivery organization is required for this demand type.`)
 		return toDemandSapPayload(demand)
 	})
 	const results = new Array(prepared.length)
@@ -890,7 +1006,7 @@ export async function saveDemandCostRate(payload) {
 export async function getDemandRevenueRates(payload) {
 	const { projectId, rows = [], workPackageStartDate, workPackageEndDate } = payload
 	const salesOrganization = String(payload.salesOrganization ?? '').trim()
-	const needsDates = !(workPackageStartDate && workPackageEndDate) && rows.some(row => row.workPackage)
+	const needsDates = !(workPackageStartDate && workPackageEndDate) && rows.some(row => row.workPackage && !(row.workPackageStartDate && row.workPackageEndDate))
 	const onlyTable507 = payload.onlyTable507 === true
 	if (!projectId || ((salesOrganization || onlyTable507) && !needsDates)) {
 		return sapProjectIntegration.getDemandRevenueRates(payload, onlyTable507)
@@ -1062,7 +1178,7 @@ export async function createBillingPlan(payload) {
 			BillingPlanItemDescription: fields.billingPlanItemDescription || '',
 			BillingPlanItemUsage: normalizeBillingPlanItemUsage(fields.billingPlanItemUsage),
 		}
-		if (config.hasPlanAmount || (explicitPlanItems && payload.billingType === 'timeAndMaterials' && plan.BillingPlanItemUsage)) {
+		if (config.hasPlanAmount || (payload.billingType === 'timeAndMaterials' && plan.BillingPlanItemUsage)) {
 			plan.BillingPlanAmount = String(fields.billingPlanAmount ?? '0')
 			plan.TransactionCurrency = payload.transactionCurrency || 'INR'
 		}
@@ -1109,6 +1225,345 @@ export async function createBillingPlan(payload) {
 		to_CustProjSlsOrdItem: [item],
 	})
 	return { status: 'success', message: 'Billing plan created successfully.' }
+}
+
+const BILLING_BATCH_CHUNK_SIZE = 20
+
+export async function createBillingItemsBatch(payload) {
+	const projectId = String(payload?.projectId || '').trim()
+	if (!projectId) throw new Error('Project ID is required.')
+	const rawItems = Array.isArray(payload?.items) ? payload.items : []
+	if (!rawItems.length) throw new Error('At least one billing item is required.')
+
+	const summary = await sapProjectIntegration.getProjectSalesOrderSummary(projectId)
+	let salesOrderId = summary.salesOrderId || ''
+	const usedItemNumbers = new Set(summary.existingItemNumbers)
+	let nextFreeNumber = Math.max(0, ...summary.existingItemNumbers) + 1
+
+	const transactionCurrency = String(payload?.transactionCurrency || 'INR').trim() || 'INR'
+	const customerPurchaseOrderDate = String(payload?.customerPurchaseOrderDate || new Date().toISOString().slice(0, 10)).trim()
+	const headerChanges = billingCustomerReferenceFields(payload?.customerReference, payload?.customerReferenceDate)
+
+	const results = rawItems.map(() => ({ status: 'failed', reason: 'Not processed.', salesOrderItem: '', rawStatus: 0 }))
+	const prepared = []
+
+	const seenWorkPackagesInBatch = new Set()
+
+	for (let index = 0; index < rawItems.length; index += 1) {
+		const entry = rawItems[index] || {}
+		const config = BILLING_TYPE_CONFIG[entry.billingType]
+		if (!config) {
+			results[index] = { status: 'failed', reason: 'Select a valid contract type.', salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
+		const workPackageIds = [...new Set([...(Array.isArray(entry.workPackageIds) ? entry.workPackageIds : []), entry.workPackageId]
+			.map(value => String(value || '').trim())
+			.filter(Boolean))]
+		if (!workPackageIds.length) {
+			results[index] = { status: 'failed', reason: 'At least one work package is required.', salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
+		const foreignWp = workPackageIds.find(wpId => !wpId.toUpperCase().startsWith(`${projectId.toUpperCase()}.`))
+		if (foreignWp) {
+			results[index] = { status: 'failed', reason: `Work Package ${foreignWp} does not belong to project ${projectId}.`, salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
+		const duplicateWp = workPackageIds.find(wpId => seenWorkPackagesInBatch.has(wpId.toUpperCase()))
+		if (duplicateWp) {
+			results[index] = { status: 'failed', reason: `Work Package ${duplicateWp} is duplicated across multiple billing items in this upload.`, salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
+		workPackageIds.forEach(wpId => seenWorkPackagesInBatch.add(wpId.toUpperCase()))
+		const rawAmount = String(entry.expectedNetAmount ?? '0').replace(/,/g, '').trim()
+		const parsedAmount = Number(rawAmount)
+		if (!/^\d{1,13}(?:\.\d{1,2})?$/.test(rawAmount) || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+			results[index] = { status: 'failed', reason: 'Planned Revenue / Amount to Be Billed must be greater than 0 (max 2 decimal places).', salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
+		const requestedNum = Number(String(entry.salesOrderItem || '').trim())
+		let assignedNum = Number.isInteger(requestedNum) && requestedNum > 0 && !usedItemNumbers.has(requestedNum)
+			? requestedNum
+			: nextFreeNumber
+		while (usedItemNumbers.has(assignedNum)) assignedNum += 1
+		usedItemNumbers.add(assignedNum)
+		nextFreeNumber = Math.max(nextFreeNumber, assignedNum + 1)
+
+		const sapItem = {
+			SalesOrderItem: String(assignedNum),
+			SalesOrderItemCategory: config.salesOrderItemCategory,
+			Material: config.material,
+			ExpectedNetAmount: rawAmount,
+			TransactionCurrency: String(entry.transactionCurrency || transactionCurrency).trim() || 'INR',
+			UnderlyingPurchaseOrderItem: String(entry.underlyingPurchaseOrderItem || '').trim(),
+			SalesOrderItemText: String(entry.salesOrderItemText || '').trim(),
+			to_CustProjSlsOrdItemWorkPckg: workPackageIds.map(workPackageId => ({ WorkPackage: workPackageId })),
+		}
+		prepared.push({ index, sapItem })
+	}
+
+	let cursor = 0
+	let salesOrderCreated = false
+
+	// If no Sales Order exists yet, create the Sales Order + first valid Billing Item via POST A_CustProjSlsOrd.
+	while (!salesOrderId && cursor < prepared.length) {
+		const current = prepared[cursor]
+		cursor += 1
+		try {
+			await sapProjectIntegration.createCustomerProjectSalesOrder({
+				CustomerProject: projectId,
+				CustomerPurchaseOrderDate: toSapDateTime(customerPurchaseOrderDate),
+				...headerChanges,
+				to_CustProjSlsOrdItem: [current.sapItem],
+			})
+			results[current.index] = { status: 'success', reason: '', salesOrderItem: current.sapItem.SalesOrderItem, rawStatus: 201 }
+			salesOrderCreated = true
+			const refreshed = await sapProjectIntegration.getProjectSalesOrderSummary(projectId)
+			salesOrderId = refreshed.salesOrderId || 'CREATED'
+		} catch (error) {
+			results[current.index] = {
+				status: 'failed',
+				reason: error?.message || 'SAP rejected the initial billing item.',
+				salesOrderItem: current.sapItem.SalesOrderItem,
+				rawStatus: error?.details?.status || 502,
+			}
+		}
+	}
+
+	// Remaining items go directly to POST A_CustProjSlsOrdItem (single call if 1 item, $batch with separate changesets if 2+).
+	const remaining = prepared.slice(cursor)
+	if (salesOrderId && remaining.length === 1) {
+		const single = remaining[0]
+		try {
+			await sapProjectIntegration.createCustomerProjectSalesOrderItem({
+				projectId,
+				salesOrderId,
+				item: single.sapItem,
+			})
+			results[single.index] = { status: 'success', reason: '', salesOrderItem: single.sapItem.SalesOrderItem, rawStatus: 201 }
+		} catch (error) {
+			results[single.index] = {
+				status: 'failed',
+				reason: error?.message || 'SAP rejected the billing item.',
+				salesOrderItem: single.sapItem.SalesOrderItem,
+				rawStatus: error?.details?.status || 502,
+			}
+		}
+	} else if (salesOrderId && remaining.length > 1) {
+		for (let offset = 0; offset < remaining.length; offset += BILLING_BATCH_CHUNK_SIZE) {
+			const chunk = remaining.slice(offset, offset + BILLING_BATCH_CHUNK_SIZE)
+			const batchPayloads = chunk.map(entry => ({
+				CustomerProject: projectId,
+				...entry.sapItem,
+			}))
+			let hasUnknownOutcome = false
+			try {
+				const chunkResults = await sapProjectIntegration.createBillingItemsBatch(batchPayloads)
+				chunk.forEach((entry, idx) => {
+					const outcome = chunkResults[idx] || { status: 'unknown', reason: 'SAP did not confirm this item.', rawStatus: 0 }
+					if (outcome.status === 'unknown') hasUnknownOutcome = true
+					results[entry.index] = {
+						status: outcome.status,
+						reason: outcome.reason || '',
+						salesOrderItem: entry.sapItem.SalesOrderItem,
+						rawStatus: outcome.rawStatus || 0,
+					}
+				})
+			} catch (chunkError) {
+				hasUnknownOutcome = true
+				const message = chunkError?.message || 'SAP batch timed out or could not be confirmed. Verify in SAP before retrying.'
+				chunk.forEach(entry => {
+					results[entry.index] = {
+						status: 'unknown',
+						reason: message,
+						salesOrderItem: entry.sapItem.SalesOrderItem,
+						rawStatus: chunkError?.details?.status || 0,
+					}
+				})
+			}
+			if (hasUnknownOutcome) {
+				for (const pendingEntry of remaining.slice(offset + BILLING_BATCH_CHUNK_SIZE)) {
+					results[pendingEntry.index] = {
+						status: 'failed',
+						reason: 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.',
+						salesOrderItem: pendingEntry.sapItem.SalesOrderItem,
+						rawStatus: 0,
+					}
+				}
+				break
+			}
+		}
+	}
+
+	return { results, salesOrderCreated }
+}
+
+const BILLING_DUE_DATES_BATCH_CHUNK_SIZE = 20
+
+export async function createBillingPlanItemsBatch(payload) {
+	const projectId = String(payload?.projectId || '').trim()
+	if (!projectId) throw new Error('Project ID is required.')
+	const rawItems = Array.isArray(payload?.items) ? payload.items : []
+	if (!rawItems.length) throw new Error('At least one billing due date is required.')
+
+	const summary = await sapProjectIntegration.getProjectSalesOrderSummary(projectId)
+	if (!summary.salesOrderId) {
+		throw new Error('No SAP sales order was found for this project. Create billing items first.')
+	}
+	const existingItemNumbers = new Set((summary.existingItemNumbers || []).map(num => String(num)))
+
+	const defaultCurrency = String(payload?.transactionCurrency || 'INR').trim() || 'INR'
+	const results = rawItems.map(() => ({ status: 'failed', reason: 'Not processed.', salesOrderItem: '', billingPlanItem: '', rawStatus: 0 }))
+	const prepared = []
+
+	for (let index = 0; index < rawItems.length; index += 1) {
+		const entry = rawItems[index] || {}
+		const salesOrderItem = String(entry.salesOrderItem || '').trim()
+		const config = BILLING_TYPE_CONFIG[entry.billingType]
+		if (!salesOrderItem) {
+			results[index] = { status: 'failed', reason: 'Billing item number is required.', salesOrderItem: '', billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (existingItemNumbers.size > 0 && !existingItemNumbers.has(String(Number(salesOrderItem) || salesOrderItem))) {
+			results[index] = { status: 'failed', reason: `Billing item #${salesOrderItem} does not exist in SAP for project ${projectId}.`, salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (!config) {
+			results[index] = { status: 'failed', reason: 'Select a valid billing contract type.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		const billingDate = String(entry.billingPlanBillingDate || '').trim().slice(0, 10)
+		if (!/^\d{4}-\d{2}-\d{2}$/.test(billingDate)) {
+			results[index] = { status: 'failed', reason: 'Valid Billing Due Date (YYYY-MM-DD) is required.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		let normalizedUsage = ''
+		try {
+			normalizedUsage = normalizeBillingPlanItemUsage(entry.billingPlanItemUsage)
+		} catch (usageError) {
+			results[index] = { status: 'failed', reason: usageError?.message || 'Invalid Item Usage.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+
+		// Enforce strict per-contract-type Item Usage rules
+		if (entry.billingType === 'usageBased' && (normalizedUsage !== '' || String(entry.billingPlanItemUsage || '').trim() !== '')) {
+			results[index] = { status: 'failed', reason: 'Item Usage must be blank for Usage Based billing.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (entry.billingType === 'timeAndMaterials' && !['', '1', '4'].includes(normalizedUsage)) {
+			results[index] = { status: 'failed', reason: 'Item Usage for Time and Expenses must be blank, Payment on Account, or Down Payment Request.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (entry.billingType === 'periodic' && !['', '3'].includes(normalizedUsage)) {
+			results[index] = { status: 'failed', reason: 'Item Usage for Periodic Service must be blank (Periodic Service) or Usage-Based Billing.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (entry.billingType === 'fixed' && !['', '4'].includes(normalizedUsage)) {
+			results[index] = { status: 'failed', reason: 'Item Usage for Fixed Price must be blank (Fixed Price) or Down Payment Request.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+
+		const rawDescription = String(entry.billingPlanItemDescription || '').trim()
+		if ((entry.billingType === 'usageBased' || entry.billingType === 'timeAndMaterials') && rawDescription) {
+			results[index] = { status: 'failed', reason: 'Note is allowed only for Fixed Price and Periodic Service.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		if (rawDescription.length > 40) {
+			results[index] = { status: 'failed', reason: `Note exceeds SAP 40-character limit (${rawDescription.length} characters).`, salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+
+		const plan = {
+			CustomerProject: projectId,
+			SalesOrderItem: salesOrderItem,
+			BillingPlanBillingDate: toSapDateTime(billingDate),
+			BillingPlanItemDescription: entry.billingType === 'usageBased' || entry.billingType === 'timeAndMaterials'
+				? ''
+				: rawDescription,
+			BillingPlanItemUsage: entry.billingType === 'usageBased' ? '' : normalizedUsage,
+		}
+
+		const currency = String(entry.transactionCurrency || defaultCurrency).trim() || 'INR'
+		const needsAmount = config.hasPlanAmount || (entry.billingType === 'timeAndMaterials' && Boolean(normalizedUsage))
+		const rawAmount = String(entry.billingPlanAmount ?? '').replace(/,/g, '').trim()
+		if (needsAmount) {
+			if (!/^\d{1,13}(?:\.\d{1,2})?$/.test(rawAmount) || Number(rawAmount) <= 0) {
+				results[index] = { status: 'failed', reason: 'Amount must be a positive number greater than 0 (max 2 decimal places).', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+				continue
+			}
+			plan.BillingPlanAmount = rawAmount
+			plan.TransactionCurrency = currency
+		} else if (rawAmount !== '') {
+			results[index] = { status: 'failed', reason: 'Amount must be blank for Usage Based or standard Time and Expenses.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+
+		const rawServiceStart = String(entry.billingPlanServiceStartDate || '').trim()
+		const rawServiceEnd = String(entry.billingPlanServiceEndDate || '').trim()
+		if (entry.billingType === 'periodic') {
+			const serviceStart = rawServiceStart.slice(0, 10)
+			const serviceEnd = rawServiceEnd.slice(0, 10)
+			if (!/^\d{4}-\d{2}-\d{2}$/.test(serviceStart) || !/^\d{4}-\d{2}-\d{2}$/.test(serviceEnd)) {
+				results[index] = { status: 'failed', reason: 'Service Start and Service End dates are required for Periodic Service.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+				continue
+			}
+			if (serviceEnd < serviceStart) {
+				results[index] = { status: 'failed', reason: 'Service End date cannot be before Service Start date.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+				continue
+			}
+			plan.BillingPlanServiceStartDate = toSapDateTime(serviceStart)
+			plan.BillingPlanServiceEndDate = toSapDateTime(serviceEnd)
+		} else if (rawServiceStart || rawServiceEnd) {
+			results[index] = { status: 'failed', reason: 'Service Start and Service End dates apply only to Periodic Service.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+
+		prepared.push({ index, salesOrderItem, plan })
+	}
+
+	for (let offset = 0; offset < prepared.length; offset += BILLING_DUE_DATES_BATCH_CHUNK_SIZE) {
+		const chunk = prepared.slice(offset, offset + BILLING_DUE_DATES_BATCH_CHUNK_SIZE)
+		let hasUnknownOutcome = false
+		try {
+			const chunkResults = await sapProjectIntegration.createBillingPlanItemsBatch(chunk.map(entry => entry.plan))
+			chunk.forEach((entry, idx) => {
+				const outcome = chunkResults[idx] || { status: 'unknown', reason: 'SAP did not confirm this billing due date.', billingPlanItem: '', rawStatus: 0 }
+				if (outcome.status === 'unknown') hasUnknownOutcome = true
+				results[entry.index] = {
+					status: outcome.status,
+					reason: outcome.reason || '',
+					salesOrderItem: entry.salesOrderItem,
+					billingPlanItem: outcome.billingPlanItem || '',
+					rawStatus: outcome.rawStatus || 0,
+				}
+			})
+		} catch (chunkError) {
+			hasUnknownOutcome = true
+			const message = chunkError?.message || 'SAP batch timed out or could not be confirmed. Verify in SAP before retrying.'
+			chunk.forEach(entry => {
+				results[entry.index] = {
+					status: 'unknown',
+					reason: message,
+					salesOrderItem: entry.salesOrderItem,
+					billingPlanItem: '',
+					rawStatus: chunkError?.details?.status || 0,
+				}
+			})
+		}
+		if (hasUnknownOutcome) {
+			for (const pendingEntry of prepared.slice(offset + BILLING_DUE_DATES_BATCH_CHUNK_SIZE)) {
+				results[pendingEntry.index] = {
+					status: 'failed',
+					reason: 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.',
+					salesOrderItem: pendingEntry.salesOrderItem,
+					billingPlanItem: '',
+					rawStatus: 0,
+				}
+			}
+			break
+		}
+	}
+
+	return { results }
 }
 
 export async function updateBillingPlanItem(payload) {
