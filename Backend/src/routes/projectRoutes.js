@@ -5,6 +5,7 @@ import {
 	createProjectWorkPackagesBatch,
 	deleteProjectWorkPackage,
 	updateProjectWorkPackage,
+	updateProjectWorkPackagesBatch,
 	createWorkPackageDemand,
 	createWorkPackageDemandsBatch,
 	getWorkPackageDemandCostRate,
@@ -18,6 +19,8 @@ import {
 	updateWorkPackageDemand,
 	deleteWorkPackageDemands,
 	createProjectBillingPlan,
+	createProjectBillingItemsBatch,
+	createProjectBillingPlanItemsBatch,
 	updateProjectBillingPlan,
 	deleteProjectBillingItemRequest,
 	deleteBillingPlanItemRequest,
@@ -65,7 +68,7 @@ export async function routeRequest(request, response) {
 	}
 
 	if (request.method === 'GET' && pathname === '/api/projects/master-data') {
-		return getProjectMasterData(response, send)
+		return getProjectMasterData(requestUrl, response, send)
 	}
 
 	if (request.method === 'GET' && pathname === '/api/projects/customers') {
@@ -130,6 +133,9 @@ export async function routeRequest(request, response) {
 	if (request.method === 'POST' && pathname === '/api/work-packages/batch') {
 		return createProjectWorkPackagesBatch(request, response, send)
 	}
+	if (request.method === 'PATCH' && pathname === '/api/work-packages/batch') {
+		return updateProjectWorkPackagesBatch(request, response, send)
+	}
 
 	const workPackageMatch = pathname.match(/^\/api\/work-packages\/([^/]+)\/([^/]+)$/)
 	if (request.method === 'PATCH' && workPackageMatch) {
@@ -176,6 +182,12 @@ export async function routeRequest(request, response) {
 
 	if (request.method === 'POST' && pathname === '/api/billing-plans') {
 		return createProjectBillingPlan(request, response, send)
+	}
+	if (request.method === 'POST' && pathname === '/api/billing-plans/batch') {
+		return createProjectBillingItemsBatch(request, response, send)
+	}
+	if (request.method === 'POST' && pathname === '/api/billing-plans/due-dates/batch') {
+		return createProjectBillingPlanItemsBatch(request, response, send)
 	}
 	if (request.method === 'PATCH' && pathname === '/api/billing-plans') {
 		return updateProjectBillingPlan(request, response, send)

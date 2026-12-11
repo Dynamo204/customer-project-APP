@@ -2078,6 +2078,8 @@ body:has(.service-price-list-page) .service-price-back { display: none !importan
 .bulk-preview-table th { position: sticky; top: 0; background: #f2f7fd; color: #29456a; text-align: left; }
 .bulk-preview-table th, .bulk-preview-table td { padding: 9px 10px; border-bottom: 1px solid #e5edf7; }
 .bulk-preview-table td.invalid { color: #ba2626; font-weight: 600; }
+.bulk-preview-table td.warning { color: #a46600; font-weight: 600; }
+.bulk-preview-table td.checking { color: #71839a; }
 .bulk-preview-table td.valid { color: #17823b; }
 .bulk-progress { margin: 10px 15px 0; }
 .bulk-progress-label { display: flex; justify-content: space-between; margin-bottom: 7px; color: #187840; }
@@ -2095,6 +2097,9 @@ body:has(.service-price-list-page) .service-price-back { display: none !importan
 .bulk-work-package-modal.has-preview .bulk-file-drop > span { flex: 0 0 26px; }
 .bulk-work-package-modal.has-preview .bulk-file-drop small { margin-left: auto; }
 .bulk-work-package-modal.has-preview .bulk-preview-heading { margin: 0 20px 10px; }
+.demand-bulk-modal.has-preview .demand-bulk-preview-heading { margin: 14px 20px 10px; align-items: center; }
+.demand-bulk-preview-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.demand-bulk-type-counts { color: #476282; font-size: 12px; font-weight: 600; }
 .bulk-work-package-modal.has-preview .bulk-preview-table { flex: 1; min-height: 0; max-height: none; margin: 0 20px; overflow: auto; }
 .bulk-work-package-modal.has-preview .bulk-preview-table table { min-width: 100%; table-layout: auto; }
 .bulk-work-package-modal.has-preview .bulk-preview-table th { z-index: 1; white-space: nowrap; }
@@ -2106,6 +2111,7 @@ body:has(.service-price-list-page) .service-price-back { display: none !importan
 .bulk-result-status.failed { color: #c62828; }
 .bulk-result-status.unknown { color: #a46600; }
 .bulk-result-reason { color: #596b80; }
+.bulk-validation-list { display: flex; flex-direction: column; gap: 2px; white-space: nowrap; line-height: 1.35; }
 .bulk-work-package-modal.has-preview > .form-actions { flex-shrink: 0; }
 @media (max-width: 700px) { .bulk-work-package-modal.has-preview { width: calc(100vw - 20px); height: calc(100vh - 20px); max-height: calc(100vh - 20px); } .bulk-work-package-modal.has-preview .bulk-upload-toolbar { grid-template-columns: 1fr; } .bulk-work-package-modal.has-preview .bulk-file-drop { flex-wrap: wrap; justify-content: center; padding: 8px; } .bulk-work-package-modal.has-preview .bulk-file-drop small { margin-left: 0; } }
 

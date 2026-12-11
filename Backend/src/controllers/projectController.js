@@ -5,6 +5,7 @@ import {
 	createWorkPackageWorkItem,
 	deleteWorkPackageWorkItem,
 	updateWorkPackage,
+	updateWorkPackagesBatch,
 	createDemand,
 	createDemandsBatch,
 	getDemandCostRate,
@@ -17,6 +18,8 @@ import {
 	deleteDemands,
 	updateDemand,
 	createBillingPlan,
+	createBillingItemsBatch,
+	createBillingPlanItemsBatch,
 	updateBillingPlanItem,
 	deleteBillingPlanItem,
 	deleteProjectBillingItem,
@@ -113,9 +116,11 @@ function sendValidationError(response, send, validation) {
 	})
 }
 
-export async function getProjectMasterData(response, send) {
+export async function getProjectMasterData(requestUrl, response, send) {
 	try {
-		const data = await getMasterData()
+		const refreshParam = String(requestUrl?.searchParams?.get('refresh') || '').trim().toLowerCase()
+		const forceRefresh = refreshParam === 'true' || refreshParam === '1'
+		const data = await getMasterData({ forceRefresh })
 		return send(response, 200, data)
 	} catch (error) {
 		logDetailedError('Master data load failed', error)
@@ -347,6 +352,38 @@ export async function updateProjectWorkPackage(request, response, send, projectI
 	}
 }
 
+export async function updateProjectWorkPackagesBatch(request, response, send) {
+	try {
+		const payload = await readJsonBody(request)
+		const projectId = String(payload?.projectId || '').trim()
+		const updates = payload?.updates
+		if (!projectId || !Array.isArray(updates) || updates.length === 0) {
+			return send(response, 400, { message: 'Project ID and work package updates are required.' })
+		}
+		if (updates.length > 2000) return send(response, 400, { message: 'Update up to 2,000 work packages per upload.' })
+		const editableFields = ['name', 'description', 'startDate', 'endDate', 'unitId', 'unitQuantity']
+		const sanitized = updates.map((item, index) => {
+			const workPackageId = String(item?.workPackageId || '').trim()
+			const workPackageName = String(item?.workPackageName || '').trim()
+			if (!workPackageId || !workPackageName) {
+				throw Object.assign(new Error(`Row ${index + 1}: Work Package ID and original Work Package Name are required.`), { code: 'validation' })
+			}
+			const fields = Object.fromEntries(editableFields
+				.filter(field => Object.hasOwn(item || {}, field))
+				.map(field => [field, item[field]]))
+			if (!Object.keys(fields).length) {
+				throw Object.assign(new Error(`Row ${index + 1}: Provide at least one SAP-editable work package field.`), { code: 'validation' })
+			}
+			return { workPackageId, workPackageName, ...fields }
+		})
+		return send(response, 200, { results: await updateWorkPackagesBatch({ projectId, updates: sanitized }) })
+	} catch (error) {
+		logDetailedError('Work package batch update failed', error)
+		const status = error?.code === 'invalid-json' || error?.message === 'invalid-json' || error?.code === 'validation' ? 400 : 502
+		return send(response, status, { message: error?.message || 'Unable to submit the work package update batch to SAP.', outcome: error?.code === 'sap-timeout' ? 'unknown' : 'failed' })
+	}
+}
+
 export async function deleteProjectWorkPackage(request, response, send, projectId, workPackageId) {
 	try {
 		const payload = await readJsonBody(request)
@@ -533,6 +570,36 @@ export async function createProjectBillingPlan(request, response, send) {
 	} catch (error) {
 		logDetailedError('Billing plan creation failed', error)
 		return send(response, error?.code === 'invalid-json' ? 400 : 502, { message: error?.message || 'Unable to create the billing plan in SAP.' })
+	}
+}
+
+export async function createProjectBillingItemsBatch(request, response, send) {
+	try {
+		const payload = await readJsonBody(request)
+		if (!payload?.projectId || !Array.isArray(payload?.items) || !payload.items.length) {
+			return send(response, 400, { message: 'Project ID and at least one billing item are required.' })
+		}
+		return send(response, 200, await createBillingItemsBatch(payload))
+	} catch (error) {
+		logDetailedError('Billing items batch creation failed', error)
+		if (error?.code === 'invalid-json') return send(response, 400, { message: 'Invalid JSON payload.' })
+		if (error?.code === 'sap-timeout') return send(response, 504, { message: error.message })
+		return send(response, 502, { message: error?.message || 'Unable to create billing items in SAP.' })
+	}
+}
+
+export async function createProjectBillingPlanItemsBatch(request, response, send) {
+	try {
+		const payload = await readJsonBody(request)
+		if (!payload?.projectId || !Array.isArray(payload?.items) || !payload.items.length) {
+			return send(response, 400, { message: 'Project ID and at least one billing due date are required.' })
+		}
+		return send(response, 200, await createBillingPlanItemsBatch(payload))
+	} catch (error) {
+		logDetailedError('Billing due dates batch creation failed', error)
+		if (error?.code === 'invalid-json') return send(response, 400, { message: 'Invalid JSON payload.' })
+		if (error?.code === 'sap-timeout') return send(response, 504, { message: error.message })
+		return send(response, 502, { message: error?.message || 'Unable to create billing due dates in SAP.' })
 	}
 }
 
