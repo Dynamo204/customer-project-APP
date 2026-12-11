@@ -33,7 +33,9 @@ import {
 	updateProjectStatus,
 	updateProjectInformation,
 	updateProjectResponsibilityAssignment,
+	removeProjectResponsibilityAssignment,
 	getProjectMasterData,
+	getProjectDemandOptions,
 	getProjectCustomers,
 	getProjectPaymentTerms,
 	retryProjectResponsibilities,
@@ -65,6 +67,10 @@ export async function routeRequest(request, response) {
 
 	if (request.method === 'GET' && pathname === '/health') {
 		return send(response, 200, { status: 'ok' })
+	}
+
+	if (request.method === 'GET' && pathname === '/api/projects/demand-options') {
+		return getProjectDemandOptions(requestUrl, response, send)
 	}
 
 	if (request.method === 'GET' && pathname === '/api/projects/master-data') {
@@ -111,7 +117,7 @@ export async function routeRequest(request, response) {
 	}
 
 	if (request.method === 'GET' && pathname === '/api/projects/recent') {
-		return getRecentProjectList(response, send)
+		return getRecentProjectList(requestUrl, response, send)
 	}
 
 	if (request.method === 'GET' && pathname === '/api/approvals') return getApprovals(request, response, send)
@@ -207,6 +213,9 @@ export async function routeRequest(request, response) {
 	}
 
 	const projectResponsibilityMatch = pathname.match(/^\/api\/projects\/([^/]+)\/responsibilities\/([^/]+)$/)
+	if (request.method === 'DELETE' && projectResponsibilityMatch) {
+		return removeProjectResponsibilityAssignment(response, send, decodeURIComponent(projectResponsibilityMatch[1]), decodeURIComponent(projectResponsibilityMatch[2]))
+	}
 	if (request.method === 'PATCH' && projectResponsibilityMatch) {
 		return updateProjectResponsibilityAssignment(request, response, send, decodeURIComponent(projectResponsibilityMatch[1]), decodeURIComponent(projectResponsibilityMatch[2]))
 	}

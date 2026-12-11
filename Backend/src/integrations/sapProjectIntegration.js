@@ -87,8 +87,8 @@ async function fetchAllODataCollection(url) {
 	return items
 }
 
-function projectAttachmentKeys(projectId, keys) {
-	const values = { ...keys, LinkedSAPObjectKey: projectId, BusinessObjectTypeName: PROJECT_ATTACHMENT_OBJECT_TYPE }
+function projectAttachmentKeys(objectKey, keys, objectType) {
+	const values = { ...keys, LinkedSAPObjectKey: objectKey, BusinessObjectTypeName: objectType }
 	const fields = [...attachmentKeyFields, 'LinkedSAPObjectKey', 'BusinessObjectTypeName']
 	return fields.map(field => {
 		if (typeof values[field] !== 'string' || values[field].length > 256) {
@@ -98,8 +98,8 @@ function projectAttachmentKeys(projectId, keys) {
 	})
 }
 
-function projectAttachmentUrl(projectId, keys) {
-	const predicate = projectAttachmentKeys(projectId, keys)
+function projectAttachmentUrl(objectKey, keys, objectType) {
+	const predicate = projectAttachmentKeys(objectKey, keys, objectType)
 		.map(([field, value]) => `${field}=${encodeURIComponent(value)}`).join(',')
 	return `${ATTACHMENT_CONTENT_URL}(${predicate})`
 }
@@ -804,15 +804,16 @@ export const sapProjectIntegration = {
 		return companyCodes.size === 1 ? companyCodes.values().next().value : ''
 	},
 
-	async getProjectAttachments(projectId) {
+	async getProjectAttachments(projectId, objectType = PROJECT_ATTACHMENT_OBJECT_TYPE) {
 		const url = new URL('GetAllOriginals', ATTACHMENT_CONTENT_URL)
-		url.searchParams.set('BusinessObjectTypeName', `'${PROJECT_ATTACHMENT_OBJECT_TYPE}'`)
+		url.searchParams.set('BusinessObjectTypeName', `'${objectType}'`)
 		url.searchParams.set('LinkedSAPObjectKey', `'${toSafeODataString(projectId)}'`)
 		url.searchParams.set('$format', 'json')
 		const rows = await fetchAllODataCollection(url.toString())
 		return rows.map(row => ({
 			keys: Object.fromEntries(attachmentKeyFields.map(field => [field, String(row[field] ?? '')])),
 			fileName: row.FileName || 'Attachment',
+			url: /^https?:\/\//i.test(row.DocumentURL || '') ? row.DocumentURL : undefined,
 			documentType: row.DocumentInfoRecordDocType || '',
 			size: Number(row.FileSize) || 0,
 			uploadedBy: row.CreatedByUserFullName || row.LastChangedByUserFullName || row.CreatedByUser || '',
@@ -823,30 +824,43 @@ export const sapProjectIntegration = {
 		}))
 	},
 
-	async uploadProjectAttachment(projectId, fileName, contentType, content) {
+	async uploadProjectAttachment(projectId, fileName, contentType, content, objectType = PROJECT_ATTACHMENT_OBJECT_TYPE) {
 		return postODataBody(ATTACHMENT_CONTENT_URL.toString(), content, {
 			Slug: fileName,
 			'Content-Type': contentType,
-			BusinessObjectTypeName: PROJECT_ATTACHMENT_OBJECT_TYPE,
+			BusinessObjectTypeName: objectType,
 			LinkedSAPObjectKey: projectId,
 		})
 	},
 
-	async renameProjectAttachment(projectId, keys, fileName) {
+	async addWorkPackageAttachmentLink(workPackageId, link, description) {
+		const url = new URL('CreateUrlAsAttachment', ATTACHMENT_CONTENT_URL)
+		for (const [key, value] of Object.entries({
+			SemanticObject: '',
+			BusinessObjectTypeName: '/CPD/PFP',
+			LinkedSAPObjectKey: workPackageId,
+			Url: link,
+			UrlDescription: description,
+			MIMEType: 'text/url',
+		})) url.searchParams.set(key, `'${toSafeODataString(value)}'`)
+		return postODataBody(url.toString(), undefined, {})
+	},
+
+	async renameProjectAttachment(projectId, keys, fileName, objectType = PROJECT_ATTACHMENT_OBJECT_TYPE) {
 		const url = new URL('RenameAttachment', ATTACHMENT_CONTENT_URL)
 		url.search = new URLSearchParams([
-			...projectAttachmentKeys(projectId, keys),
+			...projectAttachmentKeys(projectId, keys, objectType),
 			['FileName', `'${toSafeODataString(fileName)}'`],
 		]).toString()
 		return postODataBody(url.toString(), undefined, {})
 	},
 
-	async deleteProjectAttachment(projectId, keys) {
-		return deleteFromOData(projectAttachmentUrl(projectId, keys))
+	async deleteProjectAttachment(projectId, keys, objectType = PROJECT_ATTACHMENT_OBJECT_TYPE) {
+		return deleteFromOData(projectAttachmentUrl(projectId, keys, objectType))
 	},
 
-	async downloadProjectAttachment(projectId, keys) {
-		const response = await fetch(`${projectAttachmentUrl(projectId, keys)}/$value`, {
+	async downloadProjectAttachment(projectId, keys, objectType = PROJECT_ATTACHMENT_OBJECT_TYPE) {
+		const response = await fetch(`${projectAttachmentUrl(projectId, keys, objectType)}/$value`, {
 			headers: buildHeaders({ Accept: '*/*' }),
 			signal: AbortSignal.timeout(SAP_TIMEOUT_MS),
 		})
@@ -1669,6 +1683,12 @@ export const sapProjectIntegration = {
 		return { ok: true }
 	},
 
+	async deleteProjectRole(projectId, projectRoleId) {
+		const safeProjectId = toSafeODataString(projectId)
+		const safeRoleId = toSafeODataString(projectRoleId)
+		await deleteFromOData(`${PROJECT_ROLE_SET_URL}(ProjectID='${safeProjectId}',ProjectRoleID='${safeRoleId}')`)
+	},
+
 	async updateProjectRole(projectId, projectRoleId, businessPartnerId) {
 		const safeProjectId = toSafeODataString(projectId)
 		const safeProjectRoleId = toSafeODataString(projectRoleId)
@@ -1699,9 +1719,13 @@ export const sapProjectIntegration = {
 	},
 
 	async getProjectWorkspace(projectId) {
-		const project = await loadProjectDetailsById(projectId)
+		const [project, packagesResult] = await Promise.all([
+			loadProjectDetailsById(projectId),
+			Promise.allSettled([this.getProjectWorkPackages(projectId)]).then(([result]) => result),
+		])
 		if (!project) return null
-		return { project, workPackages: await this.getProjectWorkPackages(projectId) }
+		if (packagesResult.status === 'rejected') throw packagesResult.reason
+		return { project, workPackages: packagesResult.value }
 	},
 
 	async getProjectWorkPackages(projectId) {

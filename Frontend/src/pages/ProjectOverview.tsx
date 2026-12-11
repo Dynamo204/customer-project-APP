@@ -32,6 +32,10 @@ const columns: Array<{ key: keyof ProjectListItem; label: string }> = [
 
 type FilterOption = { value: string; label: string };
 
+function normalizeFilterText(value: string | null | undefined) {
+  return (value ?? "").toLowerCase().replace(/\s+/g, "");
+}
+
 function ValueHelpFilter({
   label,
   value,
@@ -45,8 +49,9 @@ function ValueHelpFilter({
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLLabelElement>(null);
+  const query = normalizeFilterText(value);
   const matches = options.filter((option) =>
-    option.label.toLowerCase().includes(value.toLowerCase()),
+    normalizeFilterText(option.label).includes(query),
   );
   useEffect(() => {
     const close = (event: MouseEvent) => {
@@ -103,6 +108,8 @@ export function ProjectOverview({ onOpenWorkspace }: {
   onOpenWorkspace: (projectId: string) => void;
 }) {
   const [projects, setProjects] = useState<ProjectListItem[]>([]);
+  const [projectDetailsLoading, setProjectDetailsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState(false);
   const [projectsLoading, setProjectsLoading] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"columns" | "sort">("columns");
@@ -126,15 +133,34 @@ export function ProjectOverview({ onOpenWorkspace }: {
     customer: "",
     serviceOrganization: "",
     stage: "",
+    projectType: "",
   });
-  const fetchProjects = () =>
-    projectService
-      .getRecentProjects()
-      .then((result) => setProjects(result.projects))
-      .catch(() => setProjects([]))
-      .finally(() => setProjectsLoading(false));
   useEffect(() => {
-    fetchProjects();
+    let cancelled = false;
+    let fullListLoaded = false;
+
+    const summaryRequest = projectService.getRecentProjects(true).then(({ projects }) => {
+      if (cancelled || fullListLoaded) return;
+      setProjects(projects);
+      setProjectsLoading(false);
+    });
+
+    void projectService.getRecentProjects().then(({ projects }) => {
+      if (cancelled) return;
+      fullListLoaded = true;
+      setProjects(projects);
+      setProjectsLoading(false);
+    }).catch(async () => {
+      const summaryFailed = await summaryRequest.then(() => false, () => true);
+      if (cancelled) return;
+      setProjectsError(summaryFailed);
+      setProjectsLoading(false);
+    }).finally(() => {
+      if (!cancelled) setProjectDetailsLoading(false);
+    });
+    void summaryRequest.catch(() => undefined);
+
+    return () => { cancelled = true; };
   }, []);
   const loadProject = (id: string) => {
     if (id.trim()) onOpenWorkspace(id.trim());
@@ -143,32 +169,22 @@ export function ProjectOverview({ onOpenWorkspace }: {
     .map((key) => columns.find((column) => column.key === key)!)
     .filter(Boolean);
   const shown = orderedColumns.filter((column) => visible.includes(column.key));
-  const filtered = useMemo(
-    () =>
-      projects.filter(
-        (item) =>
-          Object.values(item).some((value) =>
-            String(value || "")
-              .toLowerCase()
-              .includes(filter.toLowerCase()),
-          ) &&
-          (!filters.manager ||
-            item.manager
-              .toLowerCase()
-              .includes(filters.manager.toLowerCase())) &&
-          (!filters.customer ||
-            item.customer
-              .toLowerCase()
-              .includes(filters.customer.toLowerCase())) &&
-          (!filters.serviceOrganization ||
-            item.serviceOrganization
-              .toLowerCase()
-              .includes(filters.serviceOrganization.toLowerCase())) &&
-          (!filters.stage ||
-            item.stage.toLowerCase().includes(filters.stage.toLowerCase())),
-      ),
-    [projects, filter, filters],
-  );
+  const filtered = useMemo(() => {
+    const query = normalizeFilterText(filter);
+    const manager = normalizeFilterText(filters.manager);
+    const customer = normalizeFilterText(filters.customer);
+    const serviceOrganization = normalizeFilterText(filters.serviceOrganization);
+    const stage = normalizeFilterText(filters.stage);
+    return projects.filter(
+      (item) =>
+        (!query || Object.values(item).some((value) => normalizeFilterText(String(value || "")).includes(query))) &&
+        normalizeFilterText(item.manager).includes(manager) &&
+        normalizeFilterText(item.customer).includes(customer) &&
+        normalizeFilterText(item.serviceOrganization).includes(serviceOrganization) &&
+        normalizeFilterText(item.stage).includes(stage) &&
+        (!filters.projectType || normalizeFilterText(item.projectType) === normalizeFilterText(filters.projectType)),
+    );
+  }, [projects, filter, filters]);
   const optionsFor = (key: keyof ProjectListItem) =>
     Array.from(
       new Set(projects.map((item) => String(item[key] || "")).filter(Boolean)),
@@ -283,6 +299,29 @@ export function ProjectOverview({ onOpenWorkspace }: {
               }
             />
           ))}
+          <div className="project-filter-field">
+            <span><label htmlFor="overview-project-type">Project Type</label></span>
+            <div className="project-filter-control project-type-filter">
+              <select
+                id="overview-project-type"
+                value={filters.projectType}
+                onChange={(event) => {
+                  const projectType = event.currentTarget.value;
+                  setFilters((current) => ({ ...current, projectType }));
+                }}
+              >
+                <option value="" disabled>Select</option>
+                <option value="Internal Project">Internal Project</option>
+                <option value="Customer Project">Customer Project</option>
+              </select>
+              {filters.projectType && (
+                <span className="project-type-selection">
+                  <span aria-hidden="true">{filters.projectType}</span>
+                  <button type="button" aria-label="Clear project type filter" onClick={() => setFilters((current) => ({ ...current, projectType: "" }))}>×</button>
+                </span>
+              )}
+            </div>
+          </div>
         </div>
         <div className="ui5-card-heading">
           <div>
@@ -299,7 +338,7 @@ export function ProjectOverview({ onOpenWorkspace }: {
             <button
               className="primary"
               onClick={download}
-              disabled={!filtered.length || !shown.length}
+              disabled={projectDetailsLoading || !filtered.length || !shown.length}
             >
               Download Excel
             </button>
@@ -352,8 +391,8 @@ export function ProjectOverview({ onOpenWorkspace }: {
           </div>
         ) : (
           <div className="work-package-empty">
-            <strong>No projects found</strong>
-            <span>Change the filter or selected fields.</span>
+            <strong>{projectsError ? "Unable to load projects from SAP" : "No projects found"}</strong>
+            <span>{projectsError ? "Refresh the page to try again." : "Change the filter or selected fields."}</span>
           </div>
         )}
       </section>

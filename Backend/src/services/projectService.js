@@ -90,6 +90,12 @@ function toProjectDate(dateText) {
 	return `/Date(${parsedMs})/`
 }
 
+function toInternalProjectDate(value) {
+	const sapDate = String(value).match(/^\/Date\((\d+)\)\/$/)
+	if (sapDate) return new Date(Number(sapDate[1])).toISOString().slice(0, 19)
+	return /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value
+}
+
 function normalizeTeamEffortForSap(resourceId, effort) {
 	const value = String(effort ?? '').trim()
 	if (String(resourceId || '').trim().toUpperCase() !== 'T002') return value
@@ -245,10 +251,31 @@ function resolveProjectManagerExtId(project, defaults) {
 	)
 }
 
-export async function getMasterData({ forceRefresh = false } = {}) {
+export async function getDemandOptions(type) {
+	const isTeam = type === 'team'
+	const resourceType = isTeam ? '0ACT' : '0ADL'
+	const records = isTeam
+		? await sapProjectIntegration.getTeamRoleOptions()
+		: await sapProjectIntegration.getAdditionalResourceOptions()
+	return normalizeUniqueByCode(records
+		.filter(item => String(item.EngagementProjectResourceType || '').trim() === resourceType)
+		.map(item => ({ code: String(item.EngagementProjectResource || '').trim(), name: String(item.EngagementProjResourceText || '').trim() })))
+}
+
+let pendingMasterData
+
+export async function getMasterData({ fresh = false, forceRefresh = false } = {}) {
+	if (fresh && !forceRefresh) return loadMasterData()
 	const cached = forceRefresh ? null : getCached('master-data')
 	if (cached) return cached
 
+	pendingMasterData ??= loadMasterData()
+		.then(payload => setCached('master-data', payload))
+		.finally(() => { pendingMasterData = undefined })
+	return pendingMasterData
+}
+
+async function loadMasterData() {
 	const [companyCodesResult, costCentersResult, profitCentersResult, serviceOrgCostCentersResult, serviceOrgTextsResult, customersResult, currenciesResult, businessPartnersResult, workforceResult, projectNaturesResult, serviceUnitsResult, teamRolesResult, additionalResourceTypesResult, expenseTypesResult, deliveryOrganizationDivisionsResult, profitCenterCompanyAssignmentsResult, businessUnitsResult] = await Promise.allSettled([
 		sapProjectIntegration.getCompanyCodes(),
 		sapProjectIntegration.getCostCenters(),
@@ -463,7 +490,7 @@ export async function getMasterData({ forceRefresh = false } = {}) {
 		defaults: getConfiguredDefaults(),
 	}
 
-	return setCached('master-data', payload)
+	return payload
 }
 
 export async function getCustomersForProject({ customerGroup, costCenter, profitCenter, projectNature }) {
@@ -980,8 +1007,9 @@ export async function getDemandRevenueRates(payload) {
 	const { projectId, rows = [], workPackageStartDate, workPackageEndDate } = payload
 	const salesOrganization = String(payload.salesOrganization ?? '').trim()
 	const needsDates = !(workPackageStartDate && workPackageEndDate) && rows.some(row => row.workPackage && !(row.workPackageStartDate && row.workPackageEndDate))
-	if (!projectId || (salesOrganization && !needsDates)) {
-		return sapProjectIntegration.getDemandRevenueRates(payload)
+	const onlyTable507 = payload.onlyTable507 === true
+	if (!projectId || ((salesOrganization || onlyTable507) && !needsDates)) {
+		return sapProjectIntegration.getDemandRevenueRates(payload, onlyTable507)
 	}
 	const workspace = await sapProjectIntegration.getProjectWorkspace(projectId)
 	const workPackages = new Map((workspace?.workPackages || []).map(item => [item.WorkPackageID, item]))
@@ -993,7 +1021,7 @@ export async function getDemandRevenueRates(payload) {
 			const workPackage = workPackages.get(row.workPackage)
 			return { ...row, workPackageStartDate: row.workPackageStartDate || workPackage?.WPStartDate, workPackageEndDate: row.workPackageEndDate || workPackage?.WPEndDate }
 		}) : rows,
-	})
+	}, onlyTable507)
 }
 
 export async function saveDemandRevenueRate(payload) {
@@ -1910,6 +1938,22 @@ export async function updateProjectDetails(projectId, project) {
 	return { status: 'success', message: 'Project details updated successfully.', projectId: normalizedProjectId }
 }
 
+export async function removeProjectResponsibility(projectId, roleId) {
+	const normalizedRole = roleId.trim().toUpperCase()
+	const project = await sapProjectIntegration.getProjectForUpdate(projectId)
+	if (!project || String(project.ProjectCategory).trim().toUpperCase() !== 'C' ||
+		String(project.ProjectStage).trim().toUpperCase() !== 'P001' ||
+		!['0SAP_RL_005', 'ZSAP_RL_003', 'ZSAP_RL_002', 'ZSAP_RL_001'].includes(normalizedRole)) {
+		throw Object.assign(new Error('This responsibility can only be removed from a customer project in Planning.'), { code: 'responsibility-removal-not-allowed' })
+	}
+	try {
+		await sapProjectIntegration.deleteProjectRole(projectId, normalizedRole)
+	} catch (error) {
+		if (error?.details?.status !== 404) throw error
+	}
+	return { status: 'success', message: 'Project responsibility removed.' }
+}
+
 export async function updateProjectResponsibility(projectId, projectRoleId, businessPartnerId) {
 	const normalizedProjectId = String(projectId || '').trim()
 	const normalizedRoleId = String(projectRoleId || '').trim()
@@ -1930,18 +1974,28 @@ function valueOf(record, ...keys) {
 }
 
 export async function getProjectWorkspace(projectId) {
-	const data = await sapProjectIntegration.getProjectWorkspace(projectId)
+	const [data, masterData, workforce, projectRoles] = await Promise.all([
+		sapProjectIntegration.getProjectWorkspace(projectId),
+		getMasterData().catch(() => null),
+		sapProjectIntegration.getWorkforceDirectory().catch(() => []),
+		sapProjectIntegration.getProjectRoles(projectId).catch(() => []),
+	])
 	if (!data) {
 		const error = new Error(`Project ${projectId} was not found in SAP.`)
 		error.code = 'project-not-found'
 		throw error
 	}
 	const project = data.project
-	const [masterData, workforce, projectRoles] = await Promise.all([
-		getMasterData().catch(() => null),
-		sapProjectIntegration.getWorkforceDirectory().catch(() => []),
-		sapProjectIntegration.getProjectRoles(projectId).catch(() => []),
-	])
+	const projectCategoryCode = valueOf(project, 'ProjectCategory')
+	let buName = valueOf(project, 'YY1_BUName_Cpr', 'BusinessUnitName', 'BusinessUnit', 'ProfitCenterGroup')
+	if (!buName && projectCategoryCode.toUpperCase() === 'I') {
+		const profitCenterCode = valueOf(project, 'ProfitCenter')
+		const hierarchy = masterData?.profitCenters.find(item => item.code === profitCenterCode)?.standardHierarchy?.trim()
+		const matchingGroups = hierarchy
+			? masterData.profitCenterGroups.filter(group => group.hierarchyIds.includes(hierarchy))
+			: []
+		if (matchingGroups.length === 1) buName = matchingGroups[0].name
+	}
 	const projectCostCenterCode = valueOf(project, 'CostCenter', 'CostCenterID', 'ResponsibleCostCenter', 'RespCostCenter')
 	const projectCostCenter = masterData?.costCenters?.find(item => String(item.code || '').trim() === projectCostCenterCode)
 	const projectCompanyCode = valueOf(project, 'YY1_ContractingCompan_Cpr', 'YY1_ContractingCompanyCode_Cpr', 'ContractingCompanyCode', 'CompanyCode') || projectCostCenter?.companyCode ||
@@ -2006,12 +2060,13 @@ export async function getProjectWorkspace(projectId) {
 			publicProject: ['Y', 'X', 'TRUE', '1'].includes(String(project.Confidential || '').trim().toUpperCase()) ? 'No' : 'Yes',
 			useProjectBilling: project.UseProjectBilling || '',
 			restrictTimePosting: project.RestrictTimePosting || '',
+			projectCategoryCode,
 			category: optionLabel(masterData?.projectCategories, project.YY1_ProjectCategory_Cpr || project.ProjectCategory),
 			contractingCompanyCode: projectCompanyCode,
 			projectNature: optionLabel(masterData?.projectNatures, project.YY1_ProjectNature_Cpr),
 			costCenter: optionLabel(masterData?.costCenters, project.CostCenter),
 			profitCenter: optionLabel(masterData?.profitCenters, project.ProfitCenter),
-			buName: project.YY1_BUName_Cpr || project.BusinessUnitName || project.BusinessUnit || project.ProfitCenterGroup || '',
+			buName,
 			orgId: optionLabel(masterData?.orgIds, project.OrgID || project.ServiceOrganization),
 			currency: optionLabel(masterData?.currencies, project.Currency),
 			plannedEffort: String(project.PlannedEffort || project.PlannedEffortInHours || project.PlannedWorkQuantity || ''),
@@ -2034,12 +2089,16 @@ export async function getProjectWorkspace(projectId) {
 	}
 }
 
-export async function getRecentProjects() {
+let pendingRecentProjects
+
+export async function getRecentProjects({ summary = false } = {}) {
+	pendingRecentProjects ??= sapProjectIntegration.getRecentProjects()
+		.finally(() => { pendingRecentProjects = undefined })
 	const [projects, masterData, workforce, salesOrders] = await Promise.all([
-		sapProjectIntegration.getRecentProjects(),
-		getMasterData().catch(() => null),
-		sapProjectIntegration.getWorkforceDirectory().catch(() => []),
-		sapProjectIntegration.getCustomerProjectSalesOrders().catch(() => []),
+		pendingRecentProjects,
+		summary ? getCached('master-data') : getMasterData().catch(() => null),
+		summary ? [] : sapProjectIntegration.getWorkforceDirectory().catch(() => []),
+		summary ? [] : sapProjectIntegration.getCustomerProjectSalesOrders().catch(() => []),
 	])
 	const customers = masterData?.customers || []
 	const costCenters = masterData?.costCenters || []
@@ -2094,15 +2153,26 @@ export async function getRecentProjects() {
 	}
 }
 
+async function confirmInternalProjectBuName(projectId, buName) {
+	try {
+		const readBuName = async () => valueOf(await sapProjectIntegration.getProjectForUpdate(projectId), 'YY1_BUName_Cpr')
+		if (await readBuName() === buName) return
+
+		await sapProjectIntegration.updateProject(projectId, { YY1_BUName_Cpr: buName })
+		if (await readBuName() === buName) return
+	} catch (error) {
+		console.warn(`[SAP] BU Name update could not be confirmed for ${projectId}: ${error?.message || error}`)
+	}
+	return `SAP did not confirm the saved BU Name for project ${projectId}.`
+}
+
 export async function createProjectAndResponsibilities(payload) {
 	const { project, responsibilities } = payload
 	const defaults = getConfiguredDefaults()
-	const customerGroupNameCode =
-		project.YY1_CustomerGroupName_Cpr || project.YY1_CustomerGroupName_CprT || ''
+	const isInternal = project.ProjectCategory === 'I'
 	const projectManagerExtId = resolveProjectManagerExtId(project, defaults)
-	const projectNatureCode = await resolveSapProjectNatureCode(project.YY1_ProjectNature_Cpr)
 	const requestedProjectId = String(project.ProjectID || '').trim()
-	const projectIdToCreate = requestedProjectId || (await sapProjectIntegration.generateProjectId())
+	const projectIdToCreate = requestedProjectId || (await sapProjectIntegration.generateProjectId(isInternal ? 'INTDEV' : undefined))
 
 	if (!projectManagerExtId) {
 		const error = new Error(
@@ -2112,71 +2182,83 @@ export async function createProjectAndResponsibilities(payload) {
 		throw error
 	}
 
-	const { profitCenter: selectedProfitCenter } = await resolveCostCenterAndProfitCenter(
-		project.CostCenter,
-		project.ProfitCenter,
-	)
-	const businessUnitName = String(
-		project.YY1_BUName_Cpr || project.BUName || project.buName || selectedProfitCenter.buName || '',
-	).trim()
-
-	const orgMapping = getServiceOrgMapping(project.CostCenter)
-	const serviceOrganization =
-		project.ServiceOrganization || orgMapping.serviceOrganization || defaults.serviceOrganization || ''
-
-	if (project.YY1_ProjectNature_Cpr === 'COR') {
-		const customers = await sapProjectIntegration.getCustomerData()
-		const matchingCustomer = customers.find(
-			item => item.code === project.Customer && (!customerGroupNameCode || item.customerGroup === customerGroupNameCode),
-		)
-		if (!matchingCustomer) {
-			throw new Error(
-				'The selected Customer Code does not belong to the selected Additional Customer Group.',
-			)
-		}
-	}
-
 	const projectPayload = {
 		ProjectID: projectIdToCreate,
 		ProjectName: project.ProjectName,
 		ProjectDesc: project.ProjectDesc,
-		ProjectStage: project.ProjectStage,
-		ProjectCategory: defaults.projectCategory,
-		YY1_ProjectCategory_Cpr: project.YY1_ProjectCategory_Cpr,
-		YY1_TypeofProject_Cpr: project.YY1_TypeofProject_Cpr || '',
-		YY1_BUName_Cpr: businessUnitName,
+		ProjectStage: isInternal ? 'P001' : project.ProjectStage,
 		OrgID: project.OrgID,
 		Currency: project.Currency,
-		StartDate: toProjectDate(project.StartDate),
-		EndDate: toProjectDate(project.EndDate),
+		StartDate: isInternal ? toInternalProjectDate(project.StartDate) : toProjectDate(project.StartDate),
+		EndDate: isInternal ? toInternalProjectDate(project.EndDate) : toProjectDate(project.EndDate),
 		ProjManagerExtId: projectManagerExtId,
-		Customer: project.Customer || '',
-		YY1_EndCustomer_Cpr: project.YY1_EndCustomer_Cpr || '',
-		YY1_Paymentterms_Cpr: project.YY1_Paymentterms_Cpr || '',
 		CostCenter: project.CostCenter,
 		ProfitCenter: project.ProfitCenter,
-		Confidential: defaults.confidential,
-		UseProjectBilling: defaults.useProjectBilling,
-		RestrictTimePosting: defaults.restrictTimePosting,
-		YY1_Billability1_Cpr: project.YY1_Billability1_Cpr,
-		YY1_ExpenseBookingAllo_Cpr: project.YY1_ExpenseBookingAllo_Cpr || '',
-		YY1_OvertimeAllowed_Cpr: project.YY1_OvertimeAllowed_Cpr || '',
-		YY1_ProjectBillableDai_Cpr: project.YY1_ProjectBillableDai_Cpr || '',
-		YY1_SOWStatus_Cpr: project.YY1_SOWStatus_Cpr || '',
-		YY1_ContractingCompan_Cpr: project.YY1_ContractingCompan_Cpr,
-		YY1_CustomerGroupName_Cpr: customerGroupNameCode,
-		YY1_CustomerGroupName_CprT: customerGroupNameCode,
-		YY1_ProjectNature_Cpr: projectNatureCode,
+		ProjectCategory: isInternal ? 'I' : defaults.projectCategory,
+		RestrictTimePosting: isInternal ? 'Y' : defaults.restrictTimePosting,
 	}
 
-	if (serviceOrganization) {
-		projectPayload.ServiceOrganization = serviceOrganization
+	const requestedBuName = String(project.YY1_BUName_Cpr || '').trim()
+	if (isInternal && requestedBuName) projectPayload.YY1_BUName_Cpr = requestedBuName
+
+	if (!isInternal) {
+		const customerGroupNameCode =
+			project.YY1_CustomerGroupName_Cpr || project.YY1_CustomerGroupName_CprT || ''
+		const projectNatureCode = await resolveSapProjectNatureCode(project.YY1_ProjectNature_Cpr)
+		const { profitCenter: selectedProfitCenter } = await resolveCostCenterAndProfitCenter(
+			project.CostCenter,
+			project.ProfitCenter,
+		)
+		const businessUnitName = String(
+			project.YY1_BUName_Cpr || project.BUName || project.buName || selectedProfitCenter.buName || '',
+		).trim()
+
+		const orgMapping = getServiceOrgMapping(project.CostCenter)
+		const serviceOrganization =
+			project.ServiceOrganization || orgMapping.serviceOrganization || defaults.serviceOrganization || ''
+
+		if (project.YY1_ProjectNature_Cpr === 'COR') {
+			const customers = await sapProjectIntegration.getCustomerData()
+			const matchingCustomer = customers.find(
+				item => item.code === project.Customer && (!customerGroupNameCode || item.customerGroup === customerGroupNameCode),
+			)
+			if (!matchingCustomer) {
+				throw new Error(
+					'The selected Customer Code does not belong to the selected Additional Customer Group.',
+				)
+			}
+		}
+
+		Object.assign(projectPayload, {
+			YY1_ProjectCategory_Cpr: project.YY1_ProjectCategory_Cpr,
+			YY1_TypeofProject_Cpr: project.YY1_TypeofProject_Cpr || '',
+			YY1_BUName_Cpr: businessUnitName,
+			Customer: project.Customer || '',
+			YY1_EndCustomer_Cpr: project.YY1_EndCustomer_Cpr || '',
+			YY1_Paymentterms_Cpr: project.YY1_Paymentterms_Cpr || '',
+			Confidential: defaults.confidential,
+			UseProjectBilling: defaults.useProjectBilling,
+			YY1_Billability1_Cpr: project.YY1_Billability1_Cpr,
+			YY1_ExpenseBookingAllo_Cpr: project.YY1_ExpenseBookingAllo_Cpr || '',
+			YY1_OvertimeAllowed_Cpr: project.YY1_OvertimeAllowed_Cpr || '',
+			YY1_ProjectBillableDai_Cpr: project.YY1_ProjectBillableDai_Cpr || '',
+			YY1_SOWStatus_Cpr: project.YY1_SOWStatus_Cpr || '',
+			YY1_ContractingCompan_Cpr: project.YY1_ContractingCompan_Cpr,
+			YY1_CustomerGroupName_Cpr: customerGroupNameCode,
+			YY1_CustomerGroupName_CprT: customerGroupNameCode,
+			YY1_ProjectNature_Cpr: projectNatureCode,
+		})
+
+		if (serviceOrganization) projectPayload.ServiceOrganization = serviceOrganization
 	}
 
 	const projectResult = await sapProjectIntegration.createProject(projectPayload)
 	const projectId = projectResult.projectId
 	await sapProjectIntegration.waitForProjectAvailability(projectId)
 
+	const buNameWarning = isInternal && requestedBuName
+		? await confirmInternalProjectBuName(projectId, requestedBuName)
+		: undefined
 	const failedResponsibilities = []
 
 	for (const role of responsibilities) {
@@ -2199,10 +2281,11 @@ export async function createProjectAndResponsibilities(payload) {
 	}
 
 	const workItemWarning = await assignDefaultWorkPackageItems(projectId)
-	if (failedResponsibilities.length || workItemWarning) {
+	if (failedResponsibilities.length || workItemWarning || buNameWarning) {
 		const message = [
 			'Project creation succeeded.',
 			failedResponsibilities.length ? 'One or more responsibilities failed. Retry responsibility assignment.' : '',
+			buNameWarning,
 			workItemWarning,
 		].filter(Boolean).join(' ')
 		return {
@@ -2210,6 +2293,7 @@ export async function createProjectAndResponsibilities(payload) {
 			message,
 			projectId,
 			failedResponsibilities,
+			buNameWarning,
 			workItemWarning,
 		}
 	}

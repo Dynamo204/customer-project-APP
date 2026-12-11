@@ -30,6 +30,7 @@ import {
 	getCustomerPaymentTerms,
 	getPaymentTermOptions,
 	getMasterData,
+	getDemandOptions,
 	getWorkforceDirectory,
 	getProjectWorkspace,
 	getRecentProjects,
@@ -37,6 +38,7 @@ import {
 	updateProjectStage,
 	updateProjectDetails,
 	updateProjectResponsibility,
+	removeProjectResponsibility,
 	retryResponsibilities,
 } from '../services/projectService.js'
 import {
@@ -116,14 +118,31 @@ function sendValidationError(response, send, validation) {
 	})
 }
 
+export async function getProjectDemandOptions(requestUrl, response, send) {
+	const type = requestUrl.searchParams.get('type')
+	if (type !== 'team' && type !== 'additional') {
+		return send(response, 400, { message: 'Choose team or additional demand options.' })
+	}
+	try {
+		const options = await getDemandOptions(type)
+		response.setHeader('Cache-Control', 'no-store')
+		return send(response, 200, options)
+	} catch (error) {
+		logDetailedError('Demand options load failed', error)
+		return send(response, 500, { message: 'Unable to refresh demand options from SAP.' })
+	}
+}
+
 export async function getProjectMasterData(requestUrl, response, send) {
 	try {
 		const refreshParam = String(requestUrl?.searchParams?.get('refresh') || '').trim().toLowerCase()
 		const forceRefresh = refreshParam === 'true' || refreshParam === '1'
-		const data = await getMasterData({ forceRefresh })
+		const fresh = requestUrl?.searchParams?.get('fresh') === 'true'
+		if (forceRefresh || fresh) response.setHeader('Cache-Control', 'no-store')
+		const data = await getMasterData({ forceRefresh, fresh })
 		return send(response, 200, data)
 	} catch (error) {
-		logDetailedError('Master data load failed', error)
+		logDetailedError('Project master data load failed', error)
 		return send(response, 500, {
 			message: 'Unable to load project master data.',
 		})
@@ -194,9 +213,9 @@ export async function getProjectWorkspaceDetails(requestUrl, response, send) {
 	}
 }
 
-export async function getRecentProjectList(response, send) {
+export async function getRecentProjectList(requestUrl, response, send) {
 	try {
-		return send(response, 200, await getRecentProjects())
+		return send(response, 200, await getRecentProjects({ summary: requestUrl.searchParams.get('summary') === 'true' }))
 	} catch (error) {
 		logDetailedError('Recent projects fetch failed', error)
 		return send(response, 502, { message: 'Unable to load recent projects from SAP.' })
@@ -237,6 +256,15 @@ export async function updateProjectInformation(request, response, send, projectI
 	} catch (error) {
 		logDetailedError('Project details update failed', error)
 		return send(response, error?.code === 'invalid-json' || error?.message === 'invalid-json' ? 400 : 502, { message: error?.message || 'Unable to update project details in SAP.' })
+	}
+}
+
+export async function removeProjectResponsibilityAssignment(response, send, projectId, roleId) {
+	try {
+		return send(response, 200, await removeProjectResponsibility(projectId, roleId))
+	} catch (error) {
+		logDetailedError('Project responsibility removal failed', error)
+		return send(response, error?.code === 'responsibility-removal-not-allowed' ? 409 : 502, { message: error?.message || 'Unable to remove the project responsibility in SAP.' })
 	}
 }
 
