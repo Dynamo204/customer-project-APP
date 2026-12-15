@@ -5,6 +5,7 @@ import {
 	createProjectWorkPackagesBatch,
 	deleteProjectWorkPackage,
 	updateProjectWorkPackage,
+	handleWorkPackageFunctions,
 	updateProjectWorkPackagesBatch,
 	createWorkPackageDemand,
 	createWorkPackageDemandsBatch,
@@ -141,6 +142,11 @@ export async function routeRequest(request, response) {
 	}
 	if (request.method === 'PATCH' && pathname === '/api/work-packages/batch') {
 		return updateProjectWorkPackagesBatch(request, response, send)
+	}
+
+	const functionsMatch = pathname.match(/^\/api\/work-packages\/([^/]+)\/([^/]+)\/functions$/)
+	if (functionsMatch && (request.method === 'GET' || request.method === 'PATCH')) {
+		return handleWorkPackageFunctions(request, response, send, decodeURIComponent(functionsMatch[1]), decodeURIComponent(functionsMatch[2]))
 	}
 
 	const workPackageMatch = pathname.match(/^\/api\/work-packages\/([^/]+)\/([^/]+)$/)

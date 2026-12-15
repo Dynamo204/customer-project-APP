@@ -543,6 +543,15 @@ export const projectService = {
 			method: 'DELETE',
 			body: JSON.stringify(payload),
 		}),
+	getWorkPackageFunctions: (projectId: string, workPackageId: string, signal: AbortSignal) =>
+		request<Array<{ id: string; name: string; blocked: boolean }>>(
+			`/api/work-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(workPackageId)}/functions`, { signal },
+		),
+	updateWorkPackageFunctions: (projectId: string, workPackageId: string, changes: Array<{ id: string; blocked: boolean }>) =>
+		request<{ ok: true }>(`/api/work-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(workPackageId)}/functions`, {
+			method: 'PATCH',
+			body: JSON.stringify({ changes }),
+		}),
 	updateWorkPackage: (projectId: string, workPackageId: string, payload: UpdateWorkPackageRequest) =>
 		request<{ ok: true }>(`/api/work-packages/${encodeURIComponent(projectId)}/${encodeURIComponent(workPackageId)}`, {
 			method: 'PATCH',
