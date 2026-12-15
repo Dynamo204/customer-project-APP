@@ -21,6 +21,7 @@ import {
 	PROJECT_NATURE_SET_URL,
 	PROJECT_ROLE_SET_URL,
 	WORK_PACKAGE_SET_URL,
+	WORK_PACKAGE_FUNCTION_SET_URL,
 	WORK_ITEM_SET_URL,
 	WORK_PACKAGE_ROLE_TYPES_URL,
 	STAFFING_DATA_SET_URL,
@@ -2368,6 +2369,33 @@ export const sapProjectIntegration = {
 			}
 			throw error
 		} finally { timeout.clear() }
+	},
+
+	async getWorkPackageFunctions(projectId, workPackageId) {
+		if (!WORK_PACKAGE_FUNCTION_SET_URL) throw new Error('SAP work package functions endpoint is not configured.')
+		const url = new URL(WORK_PACKAGE_FUNCTION_SET_URL)
+		url.searchParams.set('$filter', `ProjectID eq '${toSafeODataString(projectId)}' and WorkPackageID eq '${toSafeODataString(workPackageId)}'`)
+		const rows = await fetchAllODataCollection(url.toString())
+		return rows.filter(row => row.ProjectID === projectId && row.WorkPackageID === workPackageId && row.WorkPackageFunctionId)
+	},
+
+	async updateWorkPackageFunctions(projectId, workPackageId, changes) {
+		const rows = await this.getWorkPackageFunctions(projectId, workPackageId)
+		const updates = changes.map(change => {
+			const matches = rows.filter(row => row.WorkPackageFunctionId === change.id)
+			if (matches.length !== 1 || typeof matches[0].WorkPackageName !== 'string') {
+				throw new Error(`SAP did not return a unique work package function for ${change.id}.`)
+			}
+			return { row: matches[0], blocked: change.blocked }
+		})
+		for (const { row, blocked } of updates) {
+			if ((row.WorkPackageFunctionIsBlocked === 'X') === blocked) continue
+			const keys = ['ProjectID', 'WorkPackageID', 'WorkPackageName', 'WorkPackageFunctionId']
+			const predicate = keys.map(key => `${key}='${encodeURIComponent(toSafeODataString(row[key]))}'`).join(',')
+			const endpoint = new URL(WORK_PACKAGE_FUNCTION_SET_URL)
+			endpoint.pathname += `(${predicate})`
+			await patchToOData(endpoint.toString(), { WorkPackageFunctionIsBlocked: blocked ? 'X' : ' ' })
+		}
 	},
 
 	async updateWorkPackage({ projectId, workPackageId, workPackageName, payload }) {

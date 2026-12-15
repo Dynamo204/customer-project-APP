@@ -11,8 +11,18 @@ import { calculatedMargin, convertAmount as convertAmountWithRates, convertedMon
 import { ProjectAttachments } from './ProjectAttachments'
 import './ProjectWorkspace.css'
 
-const settlementRuleUrl = import.meta.env.VITE_SAP_SETTLEMENT_RULE_URL?.trim() ||
-  'https://my434938.s4hana.cloud.sap/ui#InternalProject-maintainInternalProject'
+const settlementRuleBaseUrl = import.meta.env.VITE_SAP_SETTLEMENT_RULE_URL?.trim().split('#')[0] ||
+  'https://my434938.s4hana.cloud.sap/ui'
+
+function settlementRuleUrl(projectId: string, workPackageId: string) {
+  const parameters = new URLSearchParams({
+    CostAcctgSettlmtRuleDspMode: 'UPDA',
+    ProjectInternalID: projectId,
+    WBSElement: workPackageId,
+    'sap-app-origin-hint': '',
+  })
+  return `${settlementRuleBaseUrl}#CostAccountingSettlementRule-maintain?${parameters}`
+}
 
 type DemandRateDraft = { amount: string; currency: string }
 type CreateDemandRequest = DemandRequest & { savedTeamRevenueRate?: DemandRateDraft; revenueRateDraft?: DemandRateDraft; costRateDraft?: DemandRateDraft; standardCost?: { costPerHour: number | string | null; currency: string } }
@@ -340,6 +350,55 @@ function DeliveryOrganizationSelect({ editable, value, options, onOpen, onChange
   return <SearchableTableDropdown onOpen={onOpen} value={value} onChange={onChange} placeholder="Select organization" searchPlaceholder="Search organizations..." emptyMessage="No matching organizations" panelWidth={230} options={options.map(option => ({ value: option.code, label: option.name || option.code }))} />
 }
 
+type WorkPackageFunction = Awaited<ReturnType<typeof projectService.getWorkPackageFunctions>>[number]
+
+function BlockedFunctionsDialog({ functions, selected, mode, editable, onEdit, onSave, onClose }: {
+  functions: WorkPackageFunction[]
+  selected: string[]
+  mode: 'summary' | 'edit'
+  editable: boolean
+  onEdit: () => void
+  onSave: (ids: string[]) => void
+  onClose: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [checked, setChecked] = useState(selected)
+  useEffect(() => {
+    const element = dialog.current
+    element?.showModal()
+    return () => element?.close()
+  }, [])
+
+  const picking = mode === 'edit'
+  const rows = picking ? functions : functions.filter(item => selected.includes(item.id))
+  return <dialog ref={dialog} className="work-package-functions-dialog" aria-labelledby="work-package-functions-title"
+    onCancel={event => { event.preventDefault(); onClose() }}>
+    <h3 id="work-package-functions-title">{picking ? 'Block Functions' : 'Blocked Functions'}</h3>
+    {picking && <div className="work-package-functions-tools">
+      <span aria-live="polite">Selected: {checked.length}</span>
+      <button type="button" className="work-package-functions-link" onClick={() => setChecked(functions.map(item => item.id))}>Select All</button>
+      <button type="button" className="work-package-functions-link" onClick={() => setChecked([])}>Clear</button>
+    </div>}
+    <ul>
+      {rows.map(item => <li key={item.id}>
+        {picking ? <label>
+          <input type="checkbox" checked={checked.includes(item.id)} onChange={event => {
+            const blocked = event.target.checked
+            setChecked(current => blocked ? [...current, item.id] : current.filter(id => id !== item.id))
+          }} />
+          {item.name}
+        </label> : <span>{item.name}</span>}
+      </li>)}
+    </ul>
+    <footer>
+      {picking
+        ? <button type="button" className="primary" onClick={() => onSave(checked)}>Save</button>
+        : editable && <button type="button" className="primary" onClick={onEdit}>Edit</button>}
+      <button type="button" className="secondary" onClick={onClose}>{picking ? 'Cancel' : 'Close'}</button>
+    </footer>
+  </dialog>
+}
+
 export function WorkPackageDetail({ selectedWorkPackage, onBack, onMessage, editingMode = false, assignedWorkItemsDraft }: { selectedWorkPackage: SelectedWorkPackage | null; onBack: () => void; onMessage: (state: DialogState) => void; editingMode?: boolean; assignedWorkItemsDraft?: WorkPackageDemandDetailsResponse['workItems'] }) {
   const [openType, setOpenType] = useState<DemandType | null>(null)
   const [reloadTick, setReloadTick] = useState(0)
@@ -359,6 +418,33 @@ export function WorkPackageDetail({ selectedWorkPackage, onBack, onMessage, edit
   const [serviceQuantity, setServiceQuantity] = useState(String(selectedWorkPackage?.unitQuantity || ''))
   const [originalServiceQuantity, setOriginalServiceQuantity] = useState(String(selectedWorkPackage?.unitQuantity || ''))
   const [editing, setEditing] = useState(false)
+  const [packageFunctions, setPackageFunctions] = useState<WorkPackageFunction[]>([])
+  const [blockedFunctionsDraft, setBlockedFunctionsDraft] = useState<string[] | null>(null)
+  const [functionsDialog, setFunctionsDialog] = useState<'summary' | 'edit' | null>(null)
+  const [functionsStatus, setFunctionsStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [functionsReload, setFunctionsReload] = useState(0)
+  const functionsProjectId = selectedWorkPackage?.projectId
+  const functionsPackageId = selectedWorkPackage?.id
+  const blockedFunctionIds = blockedFunctionsDraft ?? packageFunctions.filter(item => item.blocked).map(item => item.id)
+
+  useEffect(() => {
+    setPackageFunctions([])
+    setBlockedFunctionsDraft(null)
+    setFunctionsDialog(null)
+    setFunctionsStatus('loading')
+    if (!functionsProjectId || !functionsPackageId) return
+    const controller = new AbortController()
+    projectService.getWorkPackageFunctions(functionsProjectId, functionsPackageId, controller.signal)
+      .then(rows => {
+        if (controller.signal.aborted) return
+        setPackageFunctions(rows)
+        setFunctionsStatus('ready')
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFunctionsStatus('error')
+      })
+    return () => controller.abort()
+  }, [functionsProjectId, functionsPackageId, functionsReload])
   const [saving, setSaving] = useState(false)
   const [recalculating, setRecalculating] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -758,7 +844,7 @@ export function WorkPackageDetail({ selectedWorkPackage, onBack, onMessage, edit
   const serviceAndQuantityEditable = /in\s+progress|contract\s+preparation/i.test(projectStage)
   const quantityEditable = executionStage || serviceAndQuantityEditable
   const startEditing = () => { setEditSnapshot({ team: items.team.map(item => ({ ...item })), additional: items.additional.map(item => ({ ...item })), expense: items.expense.map(item => ({ ...item })) }); setOriginalDescription(description); setOriginalServiceUnitId(serviceUnitId); setOriginalServiceQuantity(serviceQuantity); setEditing(true) }
-  const discardEditing = () => { setServiceRateDraft(null); if (editSnapshot) setItems(editSnapshot); setDescription(originalDescription); setServiceUnitId(originalServiceUnitId); setServiceQuantity(originalServiceQuantity); setEditSnapshot(null); setEditing(false) }
+  const discardEditing = () => { setBlockedFunctionsDraft(null); setFunctionsDialog(null); setServiceRateDraft(null); if (editSnapshot) setItems(editSnapshot); setDescription(originalDescription); setServiceUnitId(originalServiceUnitId); setServiceQuantity(originalServiceQuantity); setEditSnapshot(null); setEditing(false) }
   const cancelEditing = () => window.dispatchEvent(new Event('workspace-cancel-click'))
   const finishSuccessfulSave = () => { setOriginalDescription(description); setOriginalServiceUnitId(serviceUnitId); setOriginalServiceQuantity(serviceQuantity) }
   const deleteDemandRows = (type: DemandType, selectedRows: CreateDemandRequest[]) => {
@@ -1158,7 +1244,16 @@ export function WorkPackageDetail({ selectedWorkPackage, onBack, onMessage, edit
         await projectService.updateDemand({ type: group.type, original: group.original, fields: group.fields })
         updatedCount += 1
       }
-      if (!updatedCount && !createdCount && !rateChanges.size && !costChanges.size && !descriptionChanged && !serviceUnitChanged && !serviceQuantityChanged && editedServiceRate === undefined) {
+      const functionChanges = packageFunctions
+        .map(item => ({ id: item.id, blocked: blockedFunctionIds.includes(item.id), original: item.blocked }))
+        .filter(change => change.blocked !== change.original)
+        .map(({ id, blocked }) => ({ id, blocked }))
+      if (functionChanges.length) {
+        await projectService.updateWorkPackageFunctions(workPackage.projectId, workPackage.id, functionChanges)
+        setPackageFunctions(current => current.map(item => ({ ...item, blocked: blockedFunctionIds.includes(item.id) })))
+        setBlockedFunctionsDraft(null)
+      }
+      if (!functionChanges.length && !updatedCount && !createdCount && !rateChanges.size && !costChanges.size && !descriptionChanged && !serviceUnitChanged && !serviceQuantityChanged && editedServiceRate === undefined) {
         return false
       }
       try {
@@ -1228,8 +1323,21 @@ export function WorkPackageDetail({ selectedWorkPackage, onBack, onMessage, edit
 
   return <><div className="breadcrumb">Project Management / Work Package Detail</div><div className={`work-package-summary${hideRevenue ? ' internal-work-package-summary' : ''}`}><div className="work-package-summary-title"><h1>{selectedWorkPackage.name || 'Work Package Details'} <span>({selectedWorkPackage.id})</span></h1>{!hideRevenue && <strong className={margin != null && margin < 0 ? 'negative' : ''}>{margin == null ? 'N/A' : formatMargin(margin)} <small>Margin (Planned)</small></strong>}</div><div className="work-package-summary-metrics">{hideRevenue ? <>
     <div className="internal-work-package-header-group"><span>Internal Project: <b>{internalProjectName}</b></span>{durationField}</div>
-    <div className="internal-work-package-header-group"><a className="sap-summary-link" href={settlementRuleUrl} target="_blank" rel="noopener noreferrer">Maintain Settlement Rule</a><span>{projectStageField}</span></div>
-  </> : durationField}<span>Effort (Planned): <b>{formatNumber(plannedEffort)} h</b></span><span>Cost (Planned): <b>{formatCurrencyTotals(costTotals, currency)}</b></span>{!hideRevenue && <span>{useCalculatedServiceRevenue ? 'Revenue (Estimated): ' : 'Revenue (Planned): '}<b>{formatCurrencyTotals(revenueTotals, currency, selectedWorkPackage.type === 'service')}</b></span>}</div>{!hideRevenue && <div className="work-package-project-stage">{projectStageField}</div>}</div>{exchangeRatesLoading && <div className="sap-detail-loading" role="status" aria-live="polite"><span className="sap-loading-dots" aria-hidden="true"><i /><i /><i /></span><span>Loading currency rates from SAP...</span></div>}{!hideRevenue && <div className="work-package-detail-navigation"><span>{selectedWorkPackage.type === 'resource' ? 'Resource Based (Time)' : 'Service Based (Unit)'}</span></div>}{loadError && <div className="card work-package-load-error">{loadError}</div>}<section className="card work-package-information"><div className="card-header"><h2>Information</h2></div><div className="work-package-information-fields"><div className="work-package-description-field"><label htmlFor="work-package-description">Description:</label>{editing ? <textarea id="work-package-description" value={description} maxLength={100000} onChange={event => setDescription(event.target.value)} /> : <div id="work-package-description" className="work-package-description-value">{description || '-'}</div>}{editing && <small>{100000 - description.length} characters remaining</small>}</div><div className="work-package-bulk-action"><button className="secondary" type="button" onClick={() => window.dispatchEvent(new CustomEvent('open-demand-set-bulk-upload'))}>Bulk upload</button></div></div></section>{selectedWorkPackage.type === 'service' && <section className="card service-details-section"><div className="card-header"><h2>Service Details</h2></div><div className={`service-details-grid${hideRevenue ? ' internal-service-details-grid' : ''}`}><div><span>Service:</span>{editing && serviceAndQuantityEditable ? <select onFocus={refreshMasterOptions} onPointerDown={refreshMasterOptions} aria-label="Service" value={serviceUnitId} onChange={event => setServiceUnitId(event.target.value)} disabled={loading || saving}><option value="">Select service</option>{serviceUnitId && !serviceUnits.some(unit => unit.code === serviceUnitId) && <option value={serviceUnitId}>{serviceName}</option>}{serviceUnits.map(unit => <option key={unit.code} value={unit.code}>{unit.name}</option>)}</select> : <strong>{loading ? 'Loading...' : serviceName}</strong>}</div><div><span>Quantity:</span>{editing && quantityEditable ? <><input aria-label="Quantity" type="number" min="0" step="any" value={serviceQuantity} onChange={event => setServiceQuantity(event.target.value)} disabled={loading || saving} /><small>{serviceDetails?.unit || ''}</small></> : <strong>{loading ? 'Loading...' : (serviceQuantity || serviceDetails?.quantity || '-')} <small>{serviceDetails?.unit || ''}</small></strong>}</div>{!hideRevenue && <><div><label htmlFor="service-revenue-rate" title={serviceRateUnit === 'H' ? undefined : `Price per ${serviceRateUnit}`}>Revenue / {serviceRateUnit === 'H' ? 'Hr' : 'Unit'}:</label>{editing && quantityEditable
+    <div className="internal-work-package-header-group"><a className="sap-summary-link" href={settlementRuleUrl(selectedWorkPackage.projectId, selectedWorkPackage.id)} target="_blank" rel="noopener noreferrer">Maintain Settlement Rule</a><span>{projectStageField}</span></div>
+  </> : durationField}<span>Effort (Planned): <b>{formatNumber(plannedEffort)} h</b></span><span>Cost (Planned): <b>{formatCurrencyTotals(costTotals, currency)}</b></span>{!hideRevenue && <span>{useCalculatedServiceRevenue ? 'Revenue (Estimated): ' : 'Revenue (Planned): '}<b>{formatCurrencyTotals(revenueTotals, currency, selectedWorkPackage.type === 'service')}</b></span>}</div>{!hideRevenue && <div className="work-package-project-stage">{projectStageField}</div>}</div>{exchangeRatesLoading && <div className="sap-detail-loading" role="status" aria-live="polite"><span className="sap-loading-dots" aria-hidden="true"><i /><i /><i /></span><span>Loading currency rates from SAP...</span></div>}{!hideRevenue && <div className="work-package-detail-navigation"><span>{selectedWorkPackage.type === 'resource' ? 'Resource Based (Time)' : 'Service Based (Unit)'}</span></div>}{loadError && <div className="card work-package-load-error">{loadError}</div>}<section className="card work-package-information"><div className="card-header"><h2>Information</h2></div><div className="work-package-information-fields"><div className="work-package-description-field"><label htmlFor="work-package-description">Description:</label>{editing ? <textarea id="work-package-description" value={description} maxLength={100000} onChange={event => setDescription(event.target.value)} /> : <div id="work-package-description" className="work-package-description-value">{description || '-'}</div>}{editing && <small>{100000 - description.length} characters remaining</small>}</div><div className="work-package-blocked-functions">
+  <span>Blocked Functions:</span>
+  {functionsStatus === 'error' ? <button type="button" className="work-package-functions-link" onClick={() => setFunctionsReload(count => count + 1)}>Retry loading</button>
+    : functionsStatus === 'loading' ? <span role="status">Loading…</span>
+    : <button type="button" className="work-package-functions-link"
+      disabled={saving || !packageFunctions.length || (!blockedFunctionIds.length && !editing)}
+      onClick={() => setFunctionsDialog(blockedFunctionIds.length ? 'summary' : 'edit')}>
+      {blockedFunctionIds.length ? `${blockedFunctionIds.length} ${blockedFunctionIds.length === 1 ? 'Function' : 'Functions'}` : 'Select'}
+    </button>}
+  {functionsDialog && <BlockedFunctionsDialog key={functionsDialog} functions={packageFunctions}
+    selected={blockedFunctionIds} mode={functionsDialog} editable={editing && !saving}
+    onEdit={() => setFunctionsDialog('edit')} onClose={() => setFunctionsDialog(null)}
+    onSave={ids => { setBlockedFunctionsDraft(ids); setFunctionsDialog(null) }} />}
+</div><div className="work-package-bulk-action"><button className="secondary" type="button" onClick={() => window.dispatchEvent(new CustomEvent('open-demand-set-bulk-upload'))}>Bulk upload</button></div></div></section>{selectedWorkPackage.type === 'service' && <section className="card service-details-section"><div className="card-header"><h2>Service Details</h2></div><div className={`service-details-grid${hideRevenue ? ' internal-service-details-grid' : ''}`}><div><span>Service:</span>{editing && serviceAndQuantityEditable ? <select onFocus={refreshMasterOptions} onPointerDown={refreshMasterOptions} aria-label="Service" value={serviceUnitId} onChange={event => setServiceUnitId(event.target.value)} disabled={loading || saving}><option value="">Select service</option>{serviceUnitId && !serviceUnits.some(unit => unit.code === serviceUnitId) && <option value={serviceUnitId}>{serviceName}</option>}{serviceUnits.map(unit => <option key={unit.code} value={unit.code}>{unit.name}</option>)}</select> : <strong>{loading ? 'Loading...' : serviceName}</strong>}</div><div><span>Quantity:</span>{editing && quantityEditable ? <><input aria-label="Quantity" type="number" min="0" step="any" value={serviceQuantity} onChange={event => setServiceQuantity(event.target.value)} disabled={loading || saving} /><small>{serviceDetails?.unit || ''}</small></> : <strong>{loading ? 'Loading...' : (serviceQuantity || serviceDetails?.quantity || '-')} <small>{serviceDetails?.unit || ''}</small></strong>}</div>{!hideRevenue && <><div><label htmlFor="service-revenue-rate" title={serviceRateUnit === 'H' ? undefined : `Price per ${serviceRateUnit}`}>Revenue / {serviceRateUnit === 'H' ? 'Hr' : 'Unit'}:</label>{editing && quantityEditable
       ? <input id="service-revenue-rate" type="number" min="0" step="any" disabled={!serviceUnitId || saving || recalculating} value={editedServiceRate ?? activeServiceRate?.amount ?? ''} onChange={event => {
         const amount = event.target.value
         setServiceRateDraft(amount === '' && !activeServiceRate || amount !== '' && Number(amount) === activeServiceRate?.amount ? null : { key: serviceRateKey, amount })

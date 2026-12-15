@@ -1,3 +1,4 @@
+import { sapProjectIntegration } from '../integrations/sapProjectIntegration.js'
 import {
 	createWorkPackage,
 	createWorkPackagesBatch,
@@ -358,6 +359,33 @@ export async function createProjectWorkPackagesBatch(request, response, send) {
 	} catch (error) {
 		logDetailedError('Work package batch creation failed', error)
 		return send(response, 502, { message: error?.message || 'Unable to submit the work package batch to SAP.', outcome: error?.code === 'sap-timeout' ? 'unknown' : 'failed' })
+	}
+}
+
+export async function handleWorkPackageFunctions(request, response, send, projectId, workPackageId) {
+	if (!projectId.trim() || !workPackageId.trim() || projectId === workPackageId) {
+		return send(response, 400, { message: 'A specific work package is required.' })
+	}
+	try {
+		if (request.method === 'PATCH') {
+			const changes = (await readJsonBody(request))?.changes
+			if (!Array.isArray(changes) || !changes.length || changes.some(change =>
+				typeof change?.id !== 'string' || !change.id.trim() || typeof change.blocked !== 'boolean'
+			) || new Set(changes.map(change => change.id)).size !== changes.length) {
+				return send(response, 400, { message: 'Provide one blocked status per work package function.' })
+			}
+			await sapProjectIntegration.updateWorkPackageFunctions(projectId, workPackageId, changes)
+			return send(response, 200, { ok: true })
+		}
+		const rows = await sapProjectIntegration.getWorkPackageFunctions(projectId, workPackageId)
+		return send(response, 200, rows.map(row => ({
+			id: row.WorkPackageFunctionId,
+			name: row.WorkPackageFunctionName || row.WorkPackageFunctionId,
+			blocked: row.WorkPackageFunctionIsBlocked === 'X',
+		})))
+	} catch (error) {
+		logDetailedError('Work package functions request failed', error)
+		return send(response, error?.message === 'invalid-json' ? 400 : 502, { message: error?.message || 'Unable to access work package functions in SAP.' })
 	}
 }
 
