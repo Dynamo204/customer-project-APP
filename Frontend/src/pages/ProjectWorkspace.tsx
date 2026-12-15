@@ -8,10 +8,10 @@ import { DataTable } from '../components/tables/DataTable'
 import { SettingsIcon } from '../components/SettingsIcon'
 import { GlassDropdown } from '../components/forms/GlassDropdown'
 import { WorkforcePicker } from '../components/forms/WorkforcePicker'
-import { isInternalProject, projectService, type ApprovalWorkflow, type BillingContract, type BillingType, type BusinessPartnerOption, type CreateBillingDueDatesBatchItem, type CreateBillingItemsBatchItem, type CreateBillingPlanRequest, type CreateWorkPackageRequest, type Option, type ProjectBillingResponse, type ProjectMasterData, type ProjectServicePrice, type ProjectWorkspaceResponse, type WorkPackageDemandDetailsResponse, type WorkforcePerson } from '../services/projectService'
+import { isInternalProject, projectService, type ApprovalWorkflow, type BillingContract, type BillingType, type BusinessPartnerOption, type CreateBillingDueDatesBatchItem, type CreateBillingItemsBatchItem, type CreateBillingPlanRequest, type CreateDemandRequest, type CreateWorkPackageRequest, type Option, type ProjectBillingResponse, type ProjectMasterData, type ProjectServicePrice, type ProjectWorkspaceResponse, type WorkPackageDemandDetailsResponse, type WorkforcePerson } from '../services/projectService'
 import { buildWorkPackageResultWorkbook, buildWorkPackageTemplateWorkbook, type WorkPackageResultExportRow, type WorkPackageTemplateExistingRow, type WorkPackageTemplateInput } from '../utils/workPackageTemplateWorkbook'
-import { createDemandResultWorkbook, createDemandTemplateWorkbook, DEMAND_BUSINESS_UNITS, NO_MAPPED_DELIVERY_ORG_LABEL } from '../utils/demandTemplateWorkbook'
-import { buildBillingResultWorkbook, buildBillingTemplateWorkbook, formatBillingWorkPackageLabel, isServiceWorkPackageType, type BillingResultExportRow, type BillingTemplateWorkPackage } from '../utils/billingTemplateWorkbook'
+import { buildDemandLiveLookup, createDemandResultWorkbook, createDemandTemplateWorkbook, DEMAND_BUSINESS_UNITS, evaluateDemandAgainstLiveSap, groupSapDemandsForBulk, NO_MAPPED_DELIVERY_ORG_LABEL, type DemandRowComparisonResult, type DemandTemplateExistingRow, type GroupedSapDemand } from '../utils/demandTemplateWorkbook'
+import { buildBillingResultWorkbook, buildBillingTemplateWorkbook, formatBillingWorkPackageLabel, isServiceWorkPackageType, type BillingResultExportRow, type BillingTemplateExistingRow, type BillingTemplateWorkPackage } from '../utils/billingTemplateWorkbook'
 import { createBillingDueDateResultWorkbook, createBillingDueDateTemplateWorkbook, formatBillingItemOptionLabel, normalizeDueDateBillingTypeLabel, type BillingDueDateResultExportRow } from '../utils/billingDueDateTemplateWorkbook'
 import { formatMargin } from '../utils/formatMargin'
 import { currencyCode, summarizeWorkPackageBudget } from '../utils/workPackageBudget'
@@ -925,7 +925,7 @@ const budgetColumns: Array<{ key: BudgetColumnKey; label: string }> = [
 const numericBudgetColumns = new Set<BudgetColumnKey>(['quantity', 'effort', 'staffedEffort', 'cost', 'revenue', 'margin'])
 const defaultBudgetColumns = budgetColumns.filter(column => column.key !== 'type' && column.key !== 'staffedEffort').map(column => column.key)
 const budgetColumnWidths: Record<BudgetColumnKey, number> = { name: 10, description: 10, id: 8, duration: 14, workItem: 7, staffingStatus: 5, type: 7, service: 7, quantity: 11, effort: 6, staffedEffort: 6, cost: 12, revenue: 12, margin: 8, information: 3 }
-type DemandBulkRow = { sourceRow: number; demandType: string; businessUnit?: string; workPackageId: string; workPackageName: string; workPackageType: string; workPackageStartDate?: string; workPackageEndDate?: string; wbsElementExternalID?: string; type: 'team' | 'additional' | 'expense'; resourceId: string; resourceName?: string; deliveryServiceOrg: string; deliveryServiceOrgName?: string; workItem: string; workItemName?: string; plannedEffort: string; billingControlCategory: string; quantity: string; expenseCost: string; expenseRevenue: string; costCurrency?: string; revenueCurrency?: string; costOverride?: boolean; revenueOverride?: boolean; status?: string; reason?: string; error?: string; errors?: string[] }
+type DemandBulkRow = { sourceRow: number; demandId?: string; action?: 'create' | 'update'; isStaffed?: boolean; hasAmbiguousSapKey?: boolean; originalLiveDemand?: GroupedSapDemand; changeSummary?: string[]; changedFieldKeys?: DemandRowComparisonResult['changedFieldKeys']; costRateChanged?: boolean; revenueRateChanged?: boolean; needsLiveCostLookup?: boolean; needsLiveRevenueLookup?: boolean; demandType: string; businessUnit?: string; workPackageId: string; workPackageName: string; workPackageType: string; workPackageStartDate?: string; workPackageEndDate?: string; wbsElementExternalID?: string; type: 'team' | 'additional' | 'expense'; resourceId: string; resourceName?: string; deliveryServiceOrg: string; deliveryServiceOrgName?: string; workItem: string; workItemName?: string; plannedEffort: string; billingControlCategory: string; quantity: string; expenseCost: string; expenseRevenue: string; costCurrency?: string; revenueCurrency?: string; costOverride?: boolean; revenueOverride?: boolean; status?: string; reason?: string; error?: string; errors?: string[] }
 
 function useSelectableRowNavigation() {
   const interactiveSelector = 'input, select, textarea, button, a, [contenteditable], .billing-work-package-trigger, .billing-amount-edit'
@@ -1013,7 +1013,8 @@ type BulkWorkPackageRow = {
   workItem: string
   name: string
   description: string
-  type: 'resource' | 'service'
+  type: 'resource' | 'service' | ''
+  rawType?: string
   startDate: string
   endDate: string
   service: string
@@ -1054,12 +1055,15 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
   const [bulkWorking, setBulkWorking] = useState(false)
   const [bulkValidating, setBulkValidating] = useState(false)
   const [bulkProgress, setBulkProgress] = useState(0)
+  const [bulkProgressLabel, setBulkProgressLabel] = useState('Posting work packages to SAP')
   const [demandBulkOpen, setDemandBulkOpen] = useState(false)
   const [demandBulkRows, setDemandBulkRows] = useState<DemandBulkRow[]>([])
+  const [demandSkippedUnchanged, setDemandSkippedUnchanged] = useState(0)
   const [demandSkippedSuccess, setDemandSkippedSuccess] = useState(0)
   const [demandBulkWorking, setDemandBulkWorking] = useState(false)
   const [demandBulkValidating, setDemandBulkValidating] = useState(false)
   const [demandBulkProgress, setDemandBulkProgress] = useState(0)
+  const [demandBulkProgressLabel, setDemandBulkProgressLabel] = useState('Posting demand records')
   const demandWorkbookBuffer = useRef<ArrayBuffer | null>(null)
   const demandPreservedRows = useRef<DemandBulkRow[]>([])
   const demandMasterDataRef = useRef<ProjectMasterData | null>(null)
@@ -1218,6 +1222,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         ...rows.map(row => ({
           workPackageId: row.workPackageId || '',
           type: row.type,
+          rawType: row.rawType,
           name: row.name,
           description: row.description,
           startDate: row.startDate,
@@ -1310,6 +1315,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         })
       const output = createDemandResultWorkbook({
         projectId,
+        projectStage: projectContext.status || projectContext.stage,
         workPackages: all.map(item => ({ id: item.id, name: item.name, type: item.type })),
         masterData: masterData || demandMasterDataRef.current,
         workItems: liveWorkItems,
@@ -1321,8 +1327,15 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       onMessage({ type: 'error', title: 'Result download failed', message: error instanceof Error ? error.message : 'Unable to create the demand result workbook.' })
     }
   }
-  const openDemandBulkUpload = () => { demandPreservedRows.current = []; setDemandSkippedSuccess(0); setDemandBulkRows([]); setDemandBulkProgress(0); setDemandBulkOpen(true) }
+  const openDemandBulkUpload = () => { demandPreservedRows.current = []; setDemandSkippedUnchanged(0); setDemandSkippedSuccess(0); setDemandBulkRows([]); setDemandBulkProgress(0); setDemandBulkOpen(true) }
   const closeDemandBulkUpload = () => { if (demandBulkWorking) return; setDemandBulkOpen(false) }
+  useEffect(() => {
+    const onOpenDemandBulkFromWorkPackage = () => {
+      openDemandBulkUpload()
+    }
+    window.addEventListener('open-demand-set-bulk-upload', onOpenDemandBulkFromWorkPackage)
+    return () => window.removeEventListener('open-demand-set-bulk-upload', onOpenDemandBulkFromWorkPackage)
+  }, [])
   const downloadDemandSampleTemplate = async () => {
     if (downloadingDemandTemplate) return
     setDownloadingDemandTemplate(true)
@@ -1342,29 +1355,82 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       const livePackages = freshWorkspace?.workPackages?.length
         ? freshWorkspace.workPackages.map(item => ({ id: item.id, name: item.name, type: item.type }))
         : all.map(item => ({ id: item.id, name: item.name, type: item.type }))
+      const liveProjectStage = freshWorkspace?.project?.status || freshWorkspace?.project?.stage || projectContext.status || projectContext.stage
       const existingWorkItems: WorkPackageDemandDetailsResponse['workItems'] = [
         ...Object.values(workItemDrafts).flat(),
         ...Object.values(budgetSummaries).flatMap(summary => [...(summary.workItems || []), ...(summary.availableWorkItems || [])]),
       ]
-      let fetchedWorkItems: WorkPackageDemandDetailsResponse['workItems'] = []
-      const workItemProbePackage = livePackages.find(item => item.type !== 'service' && item.type !== 'U') || livePackages[0]
-      if (workItemProbePackage) {
-        const details = await projectService.getWorkPackageDemandDetails({
-          projectId,
-          id: workItemProbePackage.id,
-          name: workItemProbePackage.name,
-          type: workItemProbePackage.type,
-        }).catch(() => null)
+      const fetchedDetailsEntries = await Promise.all(
+        livePackages.map(async pkg => {
+          const details = await projectService.getWorkPackageDemandDetails({
+            projectId,
+            id: pkg.id,
+            name: pkg.name,
+            type: pkg.type,
+          }).catch(() => null)
+          return { pkg, details }
+        }),
+      )
+      const fetchedWorkItems: WorkPackageDemandDetailsResponse['workItems'] = []
+      for (const { details } of fetchedDetailsEntries) {
         if (details) {
-          fetchedWorkItems = [...(details.workItems || []), ...(details.availableWorkItems || [])]
+          fetchedWorkItems.push(...(details.workItems || []), ...(details.availableWorkItems || []))
         }
       }
       const liveWorkItems = fetchedWorkItems.length ? [...fetchedWorkItems, ...existingWorkItems] : existingWorkItems
+      const deliveryOrgOptions: Option[] = [...(liveMasterData?.deliveryOrganizationDivisions || []), ...(liveMasterData?.orgIds || [])]
+      const existingDemands: DemandTemplateExistingRow[] = []
+      for (const { pkg, details } of fetchedDetailsEntries) {
+        // Group SAP monthly plan lines into logical demands matching WorkPackageDetail.tsx
+        const grouped = groupSapDemandsForBulk(projectId, pkg.id, pkg.name, details?.team)
+        for (const item of grouped) {
+          const resOptions = item.type === 'team'
+            ? liveMasterData?.teamRoles
+            : item.type === 'additional'
+              ? liveMasterData?.additionalResourceTypes
+              : liveMasterData?.expenseTypes
+          const resName = resolveOptionName(item.resourceId || '', resOptions) || item.roleName || item.resourceId || ''
+          const orgCode = (item.type === 'team' || item.type === 'additional') ? item.deliveryServiceOrg : ''
+          const orgName = orgCode
+            ? (resolveOptionName(orgCode, deliveryOrgOptions) || item.deliveryServiceOrgName || orgCode)
+            : ''
+          const wiCode = (item.type === 'team' || item.type === 'additional') ? item.workItem : ''
+          const wiName = wiCode ? resolveWorkItemName(wiCode, pkg.id, liveWorkItems) : ''
+          const isServiceWp = isServiceWorkPackageType(pkg.type, pkg.name)
+          const isNonBillable = item.billingControlCategory === 'Non-Billable'
+          existingDemands.push({
+            demandId: item.demandId,
+            demandType: item.demandType,
+            type: item.type,
+            workPackageId: pkg.id,
+            workPackageName: pkg.name,
+            resourceId: item.resourceId,
+            resourceName: resName,
+            deliveryServiceOrg: orgCode,
+            deliveryServiceOrgName: orgName,
+            workItem: wiCode,
+            workItemName: wiName,
+            plannedEffort: item.type === 'team' ? String(item.effort) : '',
+            billingControlCategory: isServiceWp ? '' : item.billingControlCategory,
+            quantity: item.type === 'additional' ? String(item.effort) : '',
+            expenseCost: String(item.type === 'expense' ? item.totalCost : item.costRate),
+            expenseRevenue: isServiceWp
+              ? ''
+              : item.type === 'expense'
+                ? (item.totalRevenue > 0 ? String(item.totalRevenue) : '')
+                : (isNonBillable ? '0' : String(item.revenueRate)),
+            isStaffed: item.isStaffed,
+            hasAmbiguousSapKey: item.hasAmbiguousSapKey,
+          })
+        }
+      }
       const workbookBytes = createDemandTemplateWorkbook({
         projectId,
+        projectStage: liveProjectStage,
         workPackages: livePackages,
         masterData: liveMasterData,
         workItems: liveWorkItems,
+        existingDemands,
       })
       const safeProjectId = (projectId || 'Project').replace(/[^A-Za-z0-9._-]+/g, '_')
       const url = URL.createObjectURL(new Blob([Uint8Array.from(workbookBytes).buffer as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
@@ -1478,14 +1544,19 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       const statusColIdx = column('status')
       const reasonColIdx = column('reason')
       const demandTypeColIdx = column('demand type')
+      const demandIdColIdx = column('demand id')
+      const hasDemandIdColumn = false
       const hasResults = statusColIdx >= 0
       const rawNonEmptyRows = values
         .slice(1)
         .map((source, index) => ({ source, sourceRow: index + 2 }))
-        .filter(({ source }) => source.some((cell, idx) => idx !== statusColIdx && idx !== reasonColIdx && idx !== demandTypeColIdx && String(cell).trim()))
+        .filter(({ source }) => source.some((cell, idx) => idx !== statusColIdx && idx !== reasonColIdx && idx !== demandTypeColIdx && idx !== demandIdColIdx && String(cell).trim()))
       if (!rawNonEmptyRows.length) throw new Error('The Upload Data sheet has no demand rows. Fill in a resource/type and demand data for each row.')
 
-      const isSuccessStatus = (status?: string) => (status || '').trim().toLowerCase() === 'success'
+      const isCompletedStatus = (status?: string) => {
+        const s = (status || '').trim().toLowerCase()
+        return s === 'success' || s === 'updated'
+      }
       const isRowNonBillable = (billingCategory: string) =>
         billingCategory.trim().toLowerCase().includes('non')
       const buildDemandRows = (
@@ -1494,9 +1565,23 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         extraWorkItems: WorkPackageDemandDetailsResponse['workItems'],
         runValidation: boolean,
         liveDemandsByWp?: Map<string, WorkPackageDemandDetailsResponse['team']>,
+        liveByDemandId?: Map<string, GroupedSapDemand>,
+        liveProjectStage?: string,
       ) => {
         const deliveryOrgOptions: Option[] = [...(activeMasterData?.deliveryOrganizationDivisions || []), ...(activeMasterData?.orgIds || [])]
+        const resolveResLabelForDiff = (code: string, dType: 'team' | 'additional' | 'expense') => {
+          const opts = dType === 'team'
+            ? activeMasterData?.teamRoles
+            : dType === 'additional'
+              ? activeMasterData?.additionalResourceTypes
+              : activeMasterData?.expenseTypes
+          return resolveOptionName(code, opts) || code
+        }
+        const resolveOrgLabelForDiff = (code: string) => resolveOptionName(code, deliveryOrgOptions) || code
+        const resolveWiLabelForDiff = (code: string, wpId: string) => resolveWorkItemName(code, wpId, extraWorkItems) || code
+
         return rawNonEmptyRows.map(({ source, sourceRow }) => {
+          const rawDemandId = hasDemandIdColumn ? value(source, 'Demand ID') : ''
           const demandType = value(source, 'Demand Type').toLowerCase()
           const validDemandType = ['role', 'additional resource', 'expense'].includes(demandType)
           const type: DemandBulkRow['type'] = demandType === 'role' ? 'team' : demandType === 'additional resource' ? 'additional' : 'expense'
@@ -1547,15 +1632,15 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
           const rawDeliveryOrg = value(source, 'Delivery Organization')
           const deliveryServiceOrg = (type === 'team' || type === 'additional') && rawDeliveryOrg !== NO_MAPPED_DELIVERY_ORG_LABEL
             ? resolveOptionCode(rawDeliveryOrg, deliveryOrgOptions)
-            : ''
-          const deliveryServiceOrgName = deliveryServiceOrg
+            : (type === 'expense' ? rawDeliveryOrg : '')
+          const deliveryServiceOrgName = (type === 'team' || type === 'additional') && deliveryServiceOrg
             ? resolveOptionName(deliveryServiceOrg, deliveryOrgOptions)
             : ''
           const rawWorkItem = value(source, 'Work Item')
           const workItem = (type === 'team' || type === 'additional')
             ? resolveWorkItemCode(rawWorkItem, workPackageId, extraWorkItems)
-            : ''
-          const workItemName = workItem
+            : (type === 'expense' ? rawWorkItem : '')
+          const workItemName = (type === 'team' || type === 'additional') && workItem
             ? resolveWorkItemName(workItem, workPackageId, extraWorkItems)
             : ''
           const rawBillingCategory = value(source, 'Billing Control Category')
@@ -1572,12 +1657,13 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
           const rawStatus = hasResults ? value(source, 'Status') : ''
           const statusLower = rawStatus.trim().toLowerCase()
 
-          // Verify "Success" rows against live SAP demands when runValidation is true
-          let isVerifiedSuccess = hasResults && statusLower === 'success'
+          // Verify "Success" / "Updated" rows against live SAP demands when runValidation is true
+          let isVerifiedCompleted = hasResults && isCompletedStatus(rawStatus)
           let fakeSuccessError = ''
-          if (runValidation && isVerifiedSuccess) {
+          if (runValidation && isVerifiedCompleted) {
+            const matchedById = rawDemandId && liveByDemandId ? liveByDemandId.get(rawDemandId.trim().toUpperCase()) : undefined
             const wpDemands = workPackage ? liveDemandsByWp?.get(workPackage.id) : undefined
-            const foundInSap = Boolean(workPackage && wpDemands && wpDemands.some(d => {
+            const foundInSap = Boolean(matchedById) || Boolean(workPackage && wpDemands && wpDemands.some(d => {
               if (d.type !== type) return false
               if (d.resourceId.trim().toUpperCase() !== resourceId.trim().toUpperCase()) return false
               const dBilling = d.billingControlCategory?.toLowerCase().includes('non') ? 'Non-Billable' : 'Billable'
@@ -1588,33 +1674,42 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
               return true
             }))
             if (!foundInSap) {
-              isVerifiedSuccess = false
+              isVerifiedCompleted = false
               fakeSuccessError = 'Not found in SAP'
             }
           }
 
           const effectiveWorkPackageType = workPackage?.type || ''
-          const effectiveBillingCategory = normalizedBillingCategory || rawBillingCategory
-          const nonBillableRateRow = (type === 'team' || type === 'additional') && isRowNonBillable(effectiveBillingCategory)
+          const isServiceWp = Boolean(workPackage && isServiceWorkPackageType(workPackage.type, workPackage.name))
+          const effectiveBillingCategory = isServiceWp ? rawBillingCategory : (normalizedBillingCategory || rawBillingCategory)
+          const nonBillableRateRow = !isServiceWp && (type === 'team' || type === 'additional') && isRowNonBillable(effectiveBillingCategory)
           const row: DemandBulkRow = {
-            sourceRow, demandType: value(source, 'Demand Type'), businessUnit, workPackageId, workPackageName: workPackage?.name || '', workPackageType: effectiveWorkPackageType,
+            sourceRow,
+            demandId: rawDemandId || undefined,
+            action: rawDemandId ? 'update' : 'create',
+            demandType: value(source, 'Demand Type'), businessUnit, workPackageId, workPackageName: workPackage?.name || '', workPackageType: effectiveWorkPackageType,
             workPackageStartDate: dateInputValue(workPackage?.startDate || ''),
             workPackageEndDate: dateInputValue(workPackage?.endDate || ''),
             wbsElementExternalID: workPackage?.wbsElementExternalID || '',
             type,
             resourceId, resourceName,
             deliveryServiceOrg, deliveryServiceOrgName, workItem, workItemName,
-            plannedEffort: type === 'team' ? rawPlannedEffort : '',
+            plannedEffort: rawPlannedEffort,
             billingControlCategory: effectiveBillingCategory,
-            quantity: type === 'additional' ? rawQuantity : '',
+            quantity: rawQuantity,
             expenseCost: rawExpenseCost,
-            expenseRevenue: type === 'expense' ? rawExpenseRevenue : (rawExpenseRevenue || (nonBillableRateRow ? '0' : '')),
+            expenseRevenue: isServiceWp
+              ? rawExpenseRevenue
+              : (type === 'expense' ? rawExpenseRevenue : (rawExpenseRevenue || (nonBillableRateRow ? '0' : ''))),
             costOverride: (type === 'team' || type === 'additional') && rawExpenseCost !== '',
-            revenueOverride: (type === 'team' || type === 'additional') && !nonBillableRateRow && rawExpenseRevenue !== '',
-            status: isVerifiedSuccess ? 'Success' : (hasResults ? rawStatus : ''),
+            revenueOverride: !isServiceWp && (type === 'team' || type === 'additional') && !nonBillableRateRow && rawExpenseRevenue !== '',
+            needsLiveCostLookup: (type === 'team' || type === 'additional') && rawExpenseCost === '',
+            needsLiveRevenueLookup: !isServiceWp && (type === 'team' || type === 'additional') && !nonBillableRateRow && rawExpenseRevenue === '',
+            status: isVerifiedCompleted ? (statusLower === 'updated' ? 'Updated' : 'Success') : (hasResults ? rawStatus : ''),
             reason: hasResults ? value(source, 'Reason') : '',
           }
-          if (runValidation && !isVerifiedSuccess) {
+
+          if (runValidation && !isVerifiedCompleted) {
             const errors: string[] = []
             const quantity = Number(rawQuantity)
             const plannedEffort = Number(rawPlannedEffort)
@@ -1661,8 +1756,12 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
                 }
               }
 
-              if (!rawBillingCategory) errors.push('* Billing Category required')
-              else if (!normalizedBillingCategory) errors.push('Invalid Billing Category')
+              if (isServiceWp) {
+                if (rawBillingCategory) errors.push('Remove Billing Category')
+              } else {
+                if (!rawBillingCategory) errors.push('* Billing Category required')
+                else if (!normalizedBillingCategory) errors.push('Invalid Billing Category')
+              }
 
               if (validDemandType) {
                 if (type === 'additional') {
@@ -1682,10 +1781,62 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
                   else if (!/^\d+(?:\.\d{1,2})?$/.test(rawExpenseCost)) errors.push('Cost max 2 decimals')
                 }
 
-                if (rawExpenseRevenue) {
+                if (isServiceWp) {
+                  if (rawExpenseRevenue) errors.push('Remove Revenue')
+                } else if (rawExpenseRevenue) {
                   if (!Number.isFinite(expenseRevenue) || expenseRevenue < 0) errors.push('Invalid Revenue (>=0)')
                   else if (!/^\d+(?:\.\d{1,2})?$/.test(rawExpenseRevenue)) errors.push('Revenue max 2 decimals')
                   else if ((type === 'team' || type === 'additional') && nonBillableRateRow && expenseRevenue > 0) errors.push('Revenue must be 0')
+                }
+              }
+
+              // Zero-Snapshot Direct Live SAP Comparison & Safety Guards (when Demand ID is present)
+              if (rawDemandId && liveByDemandId) {
+                const cmp = evaluateDemandAgainstLiveSap({
+                  demandId: rawDemandId,
+                  type,
+                  validDemandType,
+                  workPackageId,
+                  isServiceWorkPackage: isServiceWp,
+                  resourceId: row.resourceId,
+                  resourceName: row.resourceName || row.resourceId,
+                  deliveryServiceOrg: row.deliveryServiceOrg,
+                  deliveryServiceOrgName: row.deliveryServiceOrgName || row.deliveryServiceOrg,
+                  workItem: row.workItem,
+                  workItemName: row.workItemName || row.workItem,
+                  billingControlCategory: effectiveBillingCategory,
+                  rawPlannedEffort,
+                  rawQuantity,
+                  rawExpenseCost,
+                  rawExpenseRevenue,
+                  resolveResourceLabel: resolveResLabelForDiff,
+                  resolveOrgLabel: resolveOrgLabelForDiff,
+                  resolveWorkItemLabel: resolveWiLabelForDiff,
+                }, liveByDemandId, liveProjectStage)
+
+                row.originalLiveDemand = cmp.matchedLive
+                row.isStaffed = cmp.matchedLive?.isStaffed
+                row.hasAmbiguousSapKey = cmp.matchedLive?.hasAmbiguousSapKey
+                row.changeSummary = cmp.changeSummary
+                row.changedFieldKeys = cmp.changedFieldKeys
+                row.costRateChanged = cmp.costRateChanged
+                row.revenueRateChanged = cmp.revenueRateChanged
+                row.needsLiveCostLookup = cmp.needsLiveCostLookup
+                row.needsLiveRevenueLookup = cmp.needsLiveRevenueLookup
+                row.expenseCost = cmp.effectiveCost
+                row.expenseRevenue = cmp.effectiveRevenue
+                row.costOverride = cmp.costRateChanged
+                row.revenueOverride = cmp.revenueRateChanged
+                if (cmp.matchedLive?.costCurrency) row.costCurrency = cmp.matchedLive.costCurrency
+                if (cmp.matchedLive?.revenueCurrency) row.revenueCurrency = cmp.matchedLive.revenueCurrency
+                if (cmp.guardErrors.length) {
+                  errors.push(...cmp.guardErrors)
+                }
+                if (cmp.action === 'unchanged' && !errors.length) {
+                  // Mark temporarily for unchanged skip below
+                  row.action = undefined
+                } else {
+                  row.action = 'update'
                 }
               }
             }
@@ -1709,18 +1860,19 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         wbsElementExternalID: 'wbsElementExternalID' in item ? item.wbsElementExternalID : '',
       }))
       const initialRows = buildDemandRows(initialPackages, masterData || demandMasterDataRef.current, [], false)
-      const initialPreserved = hasResults ? initialRows.filter(row => isSuccessStatus(row.status)) : []
+      const initialPreserved = hasResults ? initialRows.filter(row => isCompletedStatus(row.status)) : []
       const initialSelected = hasResults
-        ? initialRows.filter(row => !isSuccessStatus(row.status)).map(row => ({ ...row, status: '', reason: '' }))
+        ? initialRows.filter(row => !isCompletedStatus(row.status)).map(row => ({ ...row, status: '', reason: '' }))
         : initialRows
       demandPreservedRows.current = initialPreserved
+      setDemandSkippedUnchanged(0)
       setDemandSkippedSuccess(initialPreserved.length)
       setDemandBulkValidating(true)
       setDemandBulkRows(initialSelected.length ? initialSelected : initialRows)
       setDemandBulkProgress(0)
       await new Promise<void>(resolve => window.setTimeout(resolve, 40))
 
-      // Phase 2: Live SAP fetch + full validation + live Cost/Revenue rate lookup
+      // Phase 2: Live SAP fetch + full Zero-Snapshot live comparison + validation + live Cost/Revenue rate lookup
       const [freshMasterData, freshWorkspace] = await Promise.all([
         projectService.getMasterData(true).catch(() => null),
         projectService.getWorkspace(projectId).catch(() => null),
@@ -1743,24 +1895,13 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
           wbsElementExternalID: item.wbsElementExternalID || '',
         }))
         : initialPackages
-      let extraWorkItems: WorkPackageDemandDetailsResponse['workItems'] = []
+      const liveProjectStage = freshWorkspace?.project?.status || freshWorkspace?.project?.stage || projectContext.status || projectContext.stage
+      const extraWorkItems: WorkPackageDemandDetailsResponse['workItems'] = []
       const liveDemandsByWp = new Map<string, WorkPackageDemandDetailsResponse['team']>()
-      const workItemProbePackage = livePackages.find(item => item.type !== 'service' && item.type !== 'U') || livePackages[0]
+      const allLiveGroupedDemands: GroupedSapDemand[] = []
 
-      // Fetch demand details for probe package + any packages referenced by rows marked "Success"
-      const wpIdsToInspect = new Set<string>()
-      if (workItemProbePackage) wpIdsToInspect.add(workItemProbePackage.id)
-      if (hasResults) {
-        for (const r of initialRows) {
-          if (isSuccessStatus(r.status) && r.workPackageId) {
-            const matchedWp = livePackages.find(p => p.id.toUpperCase() === r.workPackageId.toUpperCase() || p.name.toUpperCase() === r.workPackageId.toUpperCase())
-            if (matchedWp) wpIdsToInspect.add(matchedWp.id)
-          }
-        }
-      }
-      await Promise.all([...wpIdsToInspect].map(async wpId => {
-        const pkg = livePackages.find(p => p.id === wpId)
-        if (!pkg) return
+      // Fetch ALL work packages in this project so every existing Demand ID (across any WP) is verified live against SAP
+      await Promise.all(livePackages.map(async pkg => {
         const details = await projectService.getWorkPackageDemandDetails({
           projectId,
           id: pkg.id,
@@ -1769,26 +1910,320 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         }).catch(() => null)
         if (details) {
           liveDemandsByWp.set(pkg.id, details.team || [])
-          if (workItemProbePackage && pkg.id === workItemProbePackage.id) {
-            extraWorkItems = [...(details.workItems || []), ...(details.availableWorkItems || [])]
-          }
+          allLiveGroupedDemands.push(...groupSapDemandsForBulk(projectId, pkg.id, pkg.name, details.team))
+          extraWorkItems.push(...(details.workItems || []), ...(details.availableWorkItems || []))
         }
       }))
 
-      const rows = buildDemandRows(livePackages, liveMasterData, extraWorkItems, true, liveDemandsByWp)
+      const liveByDemandId = buildDemandLiveLookup(allLiveGroupedDemands)
+      const rows = buildDemandRows(livePackages, liveMasterData, extraWorkItems, true, liveDemandsByWp, liveByDemandId, liveProjectStage)
+
+      // Guard 1: Detect Duplicate Demand ID within the uploaded Excel file (non-completed rows)
+      const demandIdOccurrences = new Map<string, DemandBulkRow[]>()
+      for (const row of rows) {
+        if (isCompletedStatus(row.status)) continue
+        const key = (row.demandId || '').trim().toUpperCase()
+        if (!key) continue
+        const list = demandIdOccurrences.get(key) || []
+        list.push(row)
+        demandIdOccurrences.set(key, list)
+      }
+      for (const dupRows of demandIdOccurrences.values()) {
+        if (dupRows.length > 1) {
+          for (const row of dupRows) {
+            const msg = 'Duplicate Demand ID in Excel'
+            row.action = 'update'
+            row.errors = [...(row.errors || []), msg]
+            row.error = row.errors.join('\n')
+          }
+        }
+      }
+
+      const canonicalNumStr = (raw: string | number | undefined) => {
+        const text = String(raw ?? '').trim()
+        if (!text) return ''
+        const parsed = Number(text)
+        return Number.isFinite(parsed) ? String(Number(parsed.toFixed(4))) : text.toUpperCase()
+      }
+      const wpTypeById = new Map(livePackages.map(pkg => [pkg.id.trim().toUpperCase(), { type: pkg.type, name: pkg.name }]))
+      const buildLiveSapExact10ColKey = (item: GroupedSapDemand) => {
+        const wpInfo = wpTypeById.get(item.workPackageId.trim().toUpperCase())
+        const isServiceWp = isServiceWorkPackageType(wpInfo?.type, wpInfo?.name || item.workPackageName)
+        const isNonBill = item.billingControlCategory === 'Non-Billable'
+        const costVal = item.type === 'expense' ? item.totalCost : item.costRate
+        const revVal = isServiceWp
+          ? ''
+          : item.type === 'expense'
+            ? (item.totalRevenue > 0 ? String(item.totalRevenue) : '')
+            : (isNonBill ? '0' : String(item.revenueRate))
+        return JSON.stringify([
+          item.type,
+          item.workPackageId.trim().toUpperCase(),
+          item.resourceId.trim().toUpperCase(),
+          item.type === 'expense' ? '' : item.deliveryServiceOrg.trim().toUpperCase(),
+          item.type === 'expense' ? '' : (item.workItem || '').trim().toUpperCase(),
+          item.type === 'team' ? canonicalNumStr(item.effort) : '',
+          isServiceWp ? '' : (isNonBill ? 'NON-BILLABLE' : 'BILLABLE'),
+          item.type === 'additional' ? canonicalNumStr(item.effort) : '',
+          canonicalNumStr(costVal),
+          canonicalNumStr(revVal),
+        ])
+      }
+      const buildRowExact10ColKey = (row: DemandBulkRow) => {
+        const isServiceRow = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
+        const billingNorm = isServiceRow
+          ? ''
+          : row.billingControlCategory.trim()
+            ? (row.billingControlCategory.trim().toLowerCase().includes('non') ? 'NON-BILLABLE' : 'BILLABLE')
+            : ''
+        return JSON.stringify([
+          row.type,
+          (row.workPackageId || row.workPackageName || '').trim().toUpperCase(),
+          (row.resourceId || row.resourceName || '').trim().toUpperCase(),
+          row.type === 'expense' ? '' : (row.deliveryServiceOrg || row.deliveryServiceOrgName || '').trim().toUpperCase(),
+          row.type === 'expense' ? '' : (row.workItem || row.workItemName || '').trim().toUpperCase(),
+          row.type === 'team' ? canonicalNumStr(row.plannedEffort) : '',
+          billingNorm,
+          row.type === 'additional' ? canonicalNumStr(row.quantity) : '',
+          canonicalNumStr(row.expenseCost),
+          isServiceRow ? '' : canonicalNumStr(row.expenseRevenue),
+        ])
+      }
+      const markDuplicateRow = (row: DemandBulkRow) => {
+        const msg = 'Duplicate row'
+        if (!row.errors?.includes(msg)) {
+          row.errors = [...(row.errors || []), msg]
+          row.error = row.errors.join('\n')
+        }
+      }
+      const liveSapExact10ColKeys = new Set(allLiveGroupedDemands.map(buildLiveSapExact10ColKey))
+
+      let skippedUnchangedDemands = 0
+      let workingRows: DemandBulkRow[] = []
+      if (!hasResults) {
+        // Without hidden Demand ID:
+        // Pass 1: Skip untouched pre-loaded existing SAP rows (exact match on all fields)
+        // Duplicate Guard: Flag remaining rows whose ALL 10 columns (A-J) identically match an existing SAP row or another uploaded row
+        // Pass 2: For remaining valid rows matching an unclaimed SAP demand key (WP + Type + Resource + Org + WorkItem + Billing),
+        //         treat edited Effort / Quantity / Cost / Revenue as an Update on that existing SAP demand.
+        const existingPoolByWp = new Map<string, GroupedSapDemand[]>()
+        for (const grouped of allLiveGroupedDemands) {
+          const key = grouped.workPackageId.trim().toUpperCase()
+          const list = existingPoolByWp.get(key) || []
+          list.push(grouped)
+          existingPoolByWp.set(key, list)
+        }
+        const nearlyEq = (a: number, b: number, tol = 0.05) => Math.abs(a - b) <= tol
+        const remainingAfterSkip: DemandBulkRow[] = []
+        for (const row of rows) {
+          if (row.error) {
+            remainingAfterSkip.push(row)
+            continue
+          }
+          const pool = row.workPackageId ? existingPoolByWp.get(row.workPackageId.trim().toUpperCase()) : undefined
+          if (!pool?.length) {
+            remainingAfterSkip.push(row)
+            continue
+          }
+          const isServiceRow = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
+          const rowBilling = row.billingControlCategory.trim().toLowerCase().includes('non') ? 'Non-Billable' : 'Billable'
+          const rowEff = row.type === 'team' ? numeric(row.plannedEffort) : row.type === 'additional' ? numeric(row.quantity) : 0
+          const rowCost = numeric(row.expenseCost)
+          const rowRev = numeric(row.expenseRevenue)
+          const exactIdx = pool.findIndex(item => {
+            if (item.type !== row.type) return false
+            if (item.resourceId.toUpperCase() !== row.resourceId.trim().toUpperCase()) return false
+            if (!isServiceRow && item.billingControlCategory !== rowBilling) return false
+            if (item.type === 'team' || item.type === 'additional') {
+              if (item.deliveryServiceOrg.toUpperCase() !== row.deliveryServiceOrg.trim().toUpperCase()) return false
+              if (item.workItem.toUpperCase() !== (row.workItem || '').trim().toUpperCase()) return false
+              if (!nearlyEq(rowEff, item.effort, 0.01)) return false
+              if (row.expenseCost.trim() !== '' && !nearlyEq(rowCost, item.costRate) && !nearlyEq(rowCost, item.totalCost)) return false
+              if (!isServiceRow && row.expenseRevenue.trim() !== '' && !nearlyEq(rowRev, item.revenueRate) && !nearlyEq(rowRev, item.totalRevenue)) return false
+              return true
+            }
+            if (!nearlyEq(rowCost, item.totalCost)) return false
+            if (!isServiceRow && row.expenseRevenue.trim() !== '' && !nearlyEq(rowRev, item.totalRevenue)) return false
+            if (!isServiceRow && row.expenseRevenue.trim() === '' && item.totalRevenue > 0.01) return false
+            return true
+          })
+          if (exactIdx >= 0) {
+            pool.splice(exactIdx, 1)
+            skippedUnchangedDemands += 1
+            continue
+          }
+          remainingAfterSkip.push(row)
+        }
+
+        // Exact 10-column duplicate detection on remaining rows (even 1 column difference is treated as distinct)
+        const remainingExactGroups = new Map<string, DemandBulkRow[]>()
+        for (const row of remainingAfterSkip) {
+          if (isCompletedStatus(row.status)) continue
+          const exactKey = buildRowExact10ColKey(row)
+          if (liveSapExact10ColKeys.has(exactKey)) {
+            markDuplicateRow(row)
+          }
+          const list = remainingExactGroups.get(exactKey) || []
+          list.push(row)
+          remainingExactGroups.set(exactKey, list)
+        }
+        for (const dupGroup of remainingExactGroups.values()) {
+          if (dupGroup.length > 1) {
+            for (const row of dupGroup) markDuplicateRow(row)
+          }
+        }
+
+        const deliveryOrgOptionsForDiff: Option[] = [...(liveMasterData?.deliveryOrganizationDivisions || []), ...(liveMasterData?.orgIds || [])]
+        const resolveResLabel = (code: string, dType: 'team' | 'additional' | 'expense') => {
+          const opts = dType === 'team'
+            ? liveMasterData?.teamRoles
+            : dType === 'additional'
+              ? liveMasterData?.additionalResourceTypes
+              : liveMasterData?.expenseTypes
+          return resolveOptionName(code, opts) || code
+        }
+        const resolveOrgLabel = (code: string) => resolveOptionName(code, deliveryOrgOptionsForDiff) || code
+        const resolveWiLabel = (code: string, wpId: string) => resolveWorkItemName(code, wpId, extraWorkItems) || code
+
+        for (const row of remainingAfterSkip) {
+          if (!row.error && row.workPackageId) {
+            const pool = existingPoolByWp.get(row.workPackageId.trim().toUpperCase())
+            if (pool?.length) {
+              const isServiceRow = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
+              const rowBilling = row.billingControlCategory.trim().toLowerCase().includes('non') ? 'Non-Billable' : 'Billable'
+              const keyIdx = pool.findIndex(item => {
+                if (item.hasAmbiguousSapKey) return false
+                if (item.type !== row.type) return false
+                if (item.resourceId.toUpperCase() !== row.resourceId.trim().toUpperCase()) return false
+                if (!isServiceRow && item.billingControlCategory !== rowBilling) return false
+                if (item.type === 'team' || item.type === 'additional') {
+                  if (item.deliveryServiceOrg.toUpperCase() !== row.deliveryServiceOrg.trim().toUpperCase()) return false
+                  if (item.workItem.toUpperCase() !== (row.workItem || '').trim().toUpperCase()) return false
+                }
+                return true
+              })
+              if (keyIdx >= 0) {
+                const matchedExisting = pool.splice(keyIdx, 1)[0]
+                const cmp = evaluateDemandAgainstLiveSap({
+                  demandId: matchedExisting.demandId,
+                  type: row.type,
+                  validDemandType: true,
+                  workPackageId: row.workPackageId,
+                  isServiceWorkPackage: isServiceRow,
+                  resourceId: row.resourceId,
+                  resourceName: row.resourceName || row.resourceId,
+                  deliveryServiceOrg: row.deliveryServiceOrg,
+                  deliveryServiceOrgName: row.deliveryServiceOrgName || row.deliveryServiceOrg,
+                  workItem: row.workItem,
+                  workItemName: row.workItemName || row.workItem,
+                  billingControlCategory: isServiceRow ? 'Non-Billable' : rowBilling,
+                  rawPlannedEffort: row.plannedEffort,
+                  rawQuantity: row.quantity,
+                  rawExpenseCost: row.expenseCost,
+                  rawExpenseRevenue: isServiceRow ? '' : row.expenseRevenue,
+                  resolveResourceLabel: resolveResLabel,
+                  resolveOrgLabel,
+                  resolveWorkItemLabel: resolveWiLabel,
+                }, liveByDemandId, liveProjectStage)
+                if (cmp.action === 'unchanged' && !cmp.guardErrors.length) {
+                  skippedUnchangedDemands += 1
+                  continue
+                }
+                row.demandId = matchedExisting.demandId
+                row.originalLiveDemand = cmp.matchedLive
+                row.isStaffed = cmp.matchedLive?.isStaffed
+                row.hasAmbiguousSapKey = cmp.matchedLive?.hasAmbiguousSapKey
+                row.changeSummary = cmp.changeSummary
+                row.changedFieldKeys = cmp.changedFieldKeys
+                row.costRateChanged = cmp.costRateChanged
+                row.revenueRateChanged = cmp.revenueRateChanged
+                row.needsLiveCostLookup = cmp.needsLiveCostLookup
+                row.needsLiveRevenueLookup = cmp.needsLiveRevenueLookup
+                row.expenseCost = cmp.effectiveCost
+                row.expenseRevenue = cmp.effectiveRevenue
+                row.costOverride = cmp.costRateChanged
+                row.revenueOverride = cmp.revenueRateChanged
+                if (cmp.matchedLive?.costCurrency) row.costCurrency = cmp.matchedLive.costCurrency
+                if (cmp.matchedLive?.revenueCurrency) row.revenueCurrency = cmp.matchedLive.revenueCurrency
+                row.action = 'update'
+                if (cmp.guardErrors.length) {
+                  row.errors = [...(row.errors || []), ...cmp.guardErrors]
+                  row.error = row.errors.join('\n')
+                }
+              }
+            }
+          }
+          workingRows.push(row)
+        }
+      } else {
+        workingRows = rows
+        const reuploadExactGroups = new Map<string, DemandBulkRow[]>()
+        for (const row of workingRows) {
+          if (isCompletedStatus(row.status)) continue
+          const exactKey = buildRowExact10ColKey(row)
+          if (row.action !== 'update' && liveSapExact10ColKeys.has(exactKey)) {
+            markDuplicateRow(row)
+          }
+          const list = reuploadExactGroups.get(exactKey) || []
+          list.push(row)
+          reuploadExactGroups.set(exactKey, list)
+        }
+        for (const dupGroup of reuploadExactGroups.values()) {
+          if (dupGroup.length > 1) {
+            for (const row of dupGroup) markDuplicateRow(row)
+          }
+        }
+      }
+
+      // Guard 5: Detect conflicting Cost / Revenue rate overrides targeting the exact same SAP condition key in one upload
+      const activeNonCompleted = workingRows.filter(row => !isCompletedStatus(row.status) && !row.error && (row.type === 'team' || row.type === 'additional'))
+      const costRateGroups = new Map<string, Array<{ row: DemandBulkRow; rate: number }>>()
+      const revRateGroups = new Map<string, Array<{ row: DemandBulkRow; rate: number }>>()
+      for (const row of activeNonCompleted) {
+        if (row.costOverride && row.expenseCost.trim() !== '' && Number.isFinite(Number(row.expenseCost))) {
+          const cKey = JSON.stringify([row.workPackageId.toUpperCase(), row.resourceId.toUpperCase(), row.deliveryServiceOrg.toUpperCase(), (row.workItem || '').toUpperCase()])
+          const list = costRateGroups.get(cKey) || []
+          list.push({ row, rate: Number(row.expenseCost) })
+          costRateGroups.set(cKey, list)
+        }
+        if (row.revenueOverride && !isRowNonBillable(row.billingControlCategory) && row.expenseRevenue.trim() !== '' && Number.isFinite(Number(row.expenseRevenue))) {
+          const rKey = JSON.stringify([row.workPackageId.toUpperCase(), row.resourceId.toUpperCase(), row.deliveryServiceOrg.toUpperCase()])
+          const list = revRateGroups.get(rKey) || []
+          list.push({ row, rate: Number(row.expenseRevenue) })
+          revRateGroups.set(rKey, list)
+        }
+      }
+      for (const entries of costRateGroups.values()) {
+        if (entries.length > 1 && entries.some(e => Math.abs(e.rate - entries[0].rate) > 0.01)) {
+          for (const { row } of entries) {
+            row.errors = [...(row.errors || []), 'Conflicting Cost rate for same Role/Org']
+            row.error = row.errors.join('\n')
+          }
+        }
+      }
+      for (const entries of revRateGroups.values()) {
+        if (entries.length > 1 && entries.some(e => Math.abs(e.rate - entries[0].rate) > 0.01)) {
+          for (const { row } of entries) {
+            row.errors = [...(row.errors || []), 'Conflicting Revenue rate for same Role/Org']
+            row.error = row.errors.join('\n')
+          }
+        }
+      }
+
       const liveCompanyCode = codeFromDisplayValue(freshWorkspace?.project?.contractingCompanyCode || '') || projectCompanyCode
       const liveCustomerCode = (freshWorkspace?.project?.customerCode || projectContext.customerCode || '').trim()
       const liveCurrency = codeFromDisplayValue(freshWorkspace?.project?.currency || '') || projectCurrency || 'USD'
 
-      // Fetch live SAP Cost & Revenue rates independently for Role / Additional Resource rows where left blank in Excel
-      const rateTargetRows = rows.filter(row =>
+      // Fetch live SAP Cost & Revenue rates independently for Role / Additional Resource rows needing lookup
+      const rateTargetRows = workingRows.filter(row =>
         !row.error &&
-        !isSuccessStatus(row.status) &&
+        !isCompletedStatus(row.status) &&
         (row.type === 'team' || row.type === 'additional') &&
         row.resourceId &&
-        row.deliveryServiceOrg,
+        row.deliveryServiceOrg &&
+        (row.needsLiveCostLookup || row.needsLiveRevenueLookup),
       )
-      rows.forEach(row => {
+      workingRows.forEach(row => {
         if (!row.costCurrency) row.costCurrency = liveCurrency
         if (!row.revenueCurrency) row.revenueCurrency = liveCurrency
       })
@@ -1796,11 +2231,11 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         const costLookupMap = new Map<string, DemandBulkRow>()
         const revenueTargetRows: DemandBulkRow[] = []
         for (const row of rateTargetRows) {
-          if (!row.costOverride) {
+          if (row.needsLiveCostLookup) {
             const costKey = JSON.stringify([row.workPackageId, row.resourceId, row.deliveryServiceOrg, row.workItem || ''])
             if (!costLookupMap.has(costKey)) costLookupMap.set(costKey, row)
           }
-          if (!row.revenueOverride) {
+          if (row.needsLiveRevenueLookup) {
             if (isRowNonBillable(row.billingControlCategory)) {
               row.expenseRevenue = '0'
               row.revenueCurrency = liveCurrency
@@ -1850,7 +2285,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
           : Promise.resolve(null)
         const [, revenueResponse] = await Promise.all([costPromise, revenuePromise])
         for (const row of rateTargetRows) {
-          if (!row.costOverride) {
+          if (row.needsLiveCostLookup) {
             const costKey = JSON.stringify([row.workPackageId, row.resourceId, row.deliveryServiceOrg, row.workItem || ''])
             const fetchedCost = costResults.get(costKey)
             row.expenseCost = fetchedCost?.rate ?? '0'
@@ -1866,15 +2301,21 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       }
 
       demandPreservedRows.current = hasResults
-        ? rows.filter(row => isSuccessStatus(row.status))
+        ? workingRows.filter(row => isCompletedStatus(row.status))
         : []
       const selectedRows = hasResults
-        ? rows.filter(row => !isSuccessStatus(row.status)).map(row => ({ ...row, status: '', reason: '' }))
-        : rows
+        ? workingRows.filter(row => !isCompletedStatus(row.status)).map(row => ({ ...row, status: '', reason: '' }))
+        : workingRows
       if (!selectedRows.length) {
+        setDemandSkippedUnchanged(skippedUnchangedDemands)
         setDemandBulkRows([])
-        throw new Error('All rows in this result workbook already succeeded in SAP. Nothing left to upload.')
+        throw new Error(
+          skippedUnchangedDemands > 0
+            ? `No new or modified demand rows found (${skippedUnchangedDemands} existing SAP demand${skippedUnchangedDemands === 1 ? '' : 's'} unchanged). Edit an existing row or add a new row before uploading.`
+            : 'All rows in this result workbook already succeeded in SAP. Nothing left to upload.',
+        )
       }
+      setDemandSkippedUnchanged(skippedUnchangedDemands)
       setDemandSkippedSuccess(demandPreservedRows.current.length)
       setDemandBulkRows(selectedRows)
       setDemandBulkProgress(0)
@@ -1884,23 +2325,25 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       setDemandBulkValidating(false)
     }
   }
-  const submitDemandBulk = async () => {
-    if (demandBulkWorking || demandBulkValidating || !demandBulkRows.length) return
-    const isRetry = demandBulkRows.some(row => row.status)
-    const targetIndices = isRetry
-      ? demandBulkRows.map((row, index) => (!row.error && (row.status === 'Failed' || row.status === 'Not attempted') ? index : -1)).filter(index => index >= 0)
-      : demandBulkRows.map((row, index) => (!row.error ? index : -1)).filter(index => index >= 0)
+  const executeDemandBulkRows = async (
+    initialRows: DemandBulkRow[],
+    targetIndices: number[],
+    progressLabel = 'Posting demand records',
+    keepWorkingOpen = false,
+  ) => {
     if (!targetIndices.length) return
     const targetIndexSet = new Set(targetIndices)
-    const rows = demandBulkRows.map((row, index) => {
+    const rows = initialRows.map((row, index) => {
+      const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
       const normalizedCost = row.expenseCost.trim() || '0'
-      const normalizedRevenue = row.expenseRevenue.trim() || '0'
+      const normalizedRevenue = isServiceWp ? '' : (row.type === 'expense' ? row.expenseRevenue.trim() : (row.expenseRevenue.trim() || '0'))
       if (targetIndexSet.has(index)) return { ...row, expenseCost: normalizedCost, expenseRevenue: normalizedRevenue, status: '', reason: '' }
-      if (row.error) return { ...row, status: 'Failed', reason: row.error }
+      if (row.error && !row.status) return { ...row, status: 'Failed', reason: row.error }
       return { ...row }
     })
-    const batchSize = 50
-    setDemandBulkWorking(true); setDemandBulkProgress(0)
+    const batchSize = 20
+    setDemandBulkProgressLabel(progressLabel)
+    setDemandBulkWorking(true); setDemandBulkProgress(keepWorkingOpen ? 25 : 0)
     const affectedWorkPackageIds = new Set<string>()
     const refreshAffectedSummaries = async () => {
       if (!affectedWorkPackageIds.size) return
@@ -1910,9 +2353,10 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         await fetchWorkPackageBudgetSummary(projectId, { id: item.id, name: item.name, type: item.type }, projectCurrency),
       ] as const))
       onBudgetSummariesChange(current => ({ ...current, ...Object.fromEntries(refreshedEntries) }))
+      window.dispatchEvent(new CustomEvent('demand-set-bulk-updated', { detail: { projectId, workPackageIds: [...affectedWorkPackageIds] } }))
     }
     try {
-      // Save manual/edited Cost & Revenue rates for Role / Additional Resource in SAP BEFORE creating demands
+      // Step 1: Save custom/edited Cost & Revenue condition rates in SAP BEFORE updating/creating demands
       const costRateChanges = new Map<string, Parameters<typeof projectService.saveDemandCostRate>[0]>()
       const revenueRateChanges = new Map<string, Parameters<typeof projectService.saveDemandRevenueRate>[0]>()
       const rateSaveWarnings = new Map<number, string[]>()
@@ -1922,7 +2366,8 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         const row = rows[index]
         if (row.type !== 'team' && row.type !== 'additional') return
         if (!row.resourceId || !row.deliveryServiceOrg) return
-        if (row.costOverride && Number.isFinite(Number(row.expenseCost)) && Number(row.expenseCost) >= 0) {
+        const shouldSaveCost = row.action === 'update' ? Boolean(row.costRateChanged) : Boolean(row.costOverride)
+        if (shouldSaveCost && Number.isFinite(Number(row.expenseCost)) && Number(row.expenseCost) >= 0) {
           const costKey = JSON.stringify([row.workPackageId, row.resourceId, row.deliveryServiceOrg, row.workItem || ''])
           costRateChanges.set(costKey, {
             projectId,
@@ -1936,11 +2381,13 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
             companyCode: projectCompanyCode || undefined,
             rate: row.expenseCost,
             currency: row.costCurrency || defaultCurrency,
-            unit: row.type === 'additional' ? 'AU' : 'H',
+            unit: row.type === 'additional' ? (row.originalLiveDemand?.unitOfMeasure || 'AU') : 'H',
           })
         }
+        const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
         const isNonBillable = row.billingControlCategory.trim().toLowerCase().includes('non')
-        if (row.revenueOverride && !isNonBillable && customerCode && Number.isFinite(Number(row.expenseRevenue)) && Number(row.expenseRevenue) >= 0) {
+        const shouldSaveRev = !isServiceWp && (row.action === 'update' ? Boolean(row.revenueRateChanged) : Boolean(row.revenueOverride))
+        if (shouldSaveRev && !isNonBillable && customerCode && Number.isFinite(Number(row.expenseRevenue)) && Number(row.expenseRevenue) >= 0) {
           const revKey = JSON.stringify([row.workPackageId, row.resourceId, row.deliveryServiceOrg])
           revenueRateChanges.set(revKey, {
             material: row.resourceId,
@@ -1951,7 +2398,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
             workPackageEndDate: row.workPackageEndDate || undefined,
             rate: row.expenseRevenue,
             currency: row.revenueCurrency || defaultCurrency,
-            unit: row.type === 'team' ? 'H' : undefined,
+            unit: row.type === 'team' ? 'H' : (row.originalLiveDemand?.unitOfMeasure || undefined),
           })
         }
       })
@@ -1982,24 +2429,119 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         }
       }
 
+      const updateIndices = targetIndices.filter(index => rows[index].action === 'update')
+      const createIndices = targetIndices.filter(index => rows[index].action !== 'update')
       let processed = 0
-      for (let offset = 0; offset < targetIndices.length; offset += batchSize) {
-        const batchIndices = targetIndices.slice(offset, offset + batchSize)
+
+      // Step 2: Update existing SAP demands sequentially (exact WorkPackageDetail.tsx Manual Edit parity)
+      for (const rowIdx of updateIndices) {
+        const row = rows[rowIdx]
+        const live = row.originalLiveDemand
+        if (!live) {
+          row.status = 'Failed'
+          row.reason = 'Original SAP demand reference missing. Re-upload workbook to refresh.'
+          processed += 1
+          setDemandBulkRows([...rows]); setDemandBulkProgress(Math.round(processed / targetIndices.length * 100))
+          continue
+        }
+        const warnings = rateSaveWarnings.get(rowIdx) || []
+        const keys = new Set(row.changedFieldKeys || [])
+        const onlyRateChanges = (row.type === 'team' || row.type === 'additional') &&
+          !keys.has('resourceId') && !keys.has('deliveryServiceOrg') && !keys.has('workitem') &&
+          !keys.has('effort') && !keys.has('billingControlCategory')
+        if (onlyRateChanges && warnings.length) {
+          row.status = 'Failed'
+          row.reason = formatDemandReasonWithNames(warnings.join(' '), row)
+          processed += 1
+          setDemandBulkRows([...rows]); setDemandBulkProgress(Math.round(processed / targetIndices.length * 100))
+          continue
+        }
+        const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
+        const targetEffortStr = row.type === 'team' ? row.plannedEffort : row.type === 'additional' ? row.quantity : ''
+        const targetEffortNum = numeric(targetEffortStr)
+        const isNonBillable = isServiceWp || row.billingControlCategory.trim().toLowerCase().includes('non')
+        const patchFields: Partial<CreateDemandRequest> = {}
+        if (keys.has('resourceId')) patchFields.resourceId = row.resourceId
+        if (keys.has('deliveryServiceOrg')) patchFields.deliveryServiceOrg = row.deliveryServiceOrg
+        if (keys.has('workitem')) patchFields.workitem = row.workItem
+        if (keys.has('effort') || (row.type === 'team' && row.resourceId.trim().toUpperCase() === 'T002')) {
+          patchFields.effort = targetEffortStr
+        }
+        if (!isServiceWp && keys.has('billingControlCategory')) patchFields.billingControlCategory = row.billingControlCategory
+        if (row.type === 'expense') {
+          if (keys.has('expenseCost')) patchFields.expenseCost = row.expenseCost || '0'
+          if (!isServiceWp && keys.has('expenseRevenue')) patchFields.expenseRevenue = row.expenseRevenue || '0'
+        } else {
+          // Recalculate planned totals when Cost/Revenue rate, Effort/Qty, or Billing Category changes
+          if (keys.has('expenseCost') || keys.has('effort') || keys.has('resourceId') || keys.has('deliveryServiceOrg')) {
+            const costRate = numeric(row.expenseCost)
+            if (costRate > 0 || keys.has('expenseCost')) {
+              patchFields.expenseCost = String(Math.round(costRate * targetEffortNum * 100) / 100)
+            }
+          }
+          if (!isServiceWp && (keys.has('expenseRevenue') || keys.has('effort') || keys.has('billingControlCategory') || keys.has('resourceId') || keys.has('deliveryServiceOrg'))) {
+            const revRate = isNonBillable ? 0 : numeric(row.expenseRevenue)
+            patchFields.expenseRevenue = isNonBillable
+              ? '0'
+              : String(Math.round(revRate * targetEffortNum * 100) / 100)
+          }
+        }
+        const originalPayload: CreateDemandRequest = {
+          projectId: live.sapKey.projectId,
+          workPackageId: live.sapKey.workPackageId,
+          workPackageName: live.sapKey.workPackageName,
+          type: live.type,
+          resourceId: live.sapKey.resourceId,
+          roleName: live.roleName,
+          deliveryServiceOrg: live.sapKey.deliveryServiceOrg,
+          workitem: live.sapKey.workitem,
+          effort: String(live.effort),
+          billingControlCategory: live.billingControlCategory,
+          expenseCost: String(live.totalCost),
+          expenseRevenue: String(live.totalRevenue),
+          sapDeleteKeys: [live.sapKey],
+        }
+        try {
+          await projectService.updateDemand({
+            type: live.type,
+            original: originalPayload,
+            fields: patchFields,
+          })
+          row.status = 'Updated'
+          const changeText = row.changeSummary?.length ? `Updated: ${row.changeSummary.join('; ')}` : 'Updated in SAP'
+          row.reason = formatDemandReasonWithNames([changeText, ...warnings].filter(Boolean).join(' '), row)
+          affectedWorkPackageIds.add(row.workPackageId)
+        } catch (error) {
+          const reason = error instanceof ApiError ? error.message : 'SAP did not confirm the demand update. Click Verify & Retry to check live SAP safely.'
+          const unknown = !(error instanceof ApiError) || error.status >= 500
+          row.status = unknown ? 'Unknown' : 'Failed'
+          row.reason = formatDemandReasonWithNames([reason, ...warnings].filter(Boolean).join(' '), row)
+        }
+        processed += 1
+        setDemandBulkRows([...rows]); setDemandBulkProgress(Math.round(processed / targetIndices.length * 100))
+      }
+
+      // Step 3: Create new SAP demands in batches of 20 (stays well under SAP's 90s batch timeout)
+      for (let offset = 0; offset < createIndices.length; offset += batchSize) {
+        const batchIndices = createIndices.slice(offset, offset + batchSize)
         const batch = batchIndices.map(index => rows[index])
         try {
           const response = await projectService.createDemandsBatch({
             projectId,
             demands: batch.map(row => {
+              const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
               const effort = row.type === 'team' ? row.plannedEffort : row.type === 'additional' ? row.quantity : ''
-              const isNonBillable = row.billingControlCategory.trim().toLowerCase().includes('non')
-              const computedRevenue = row.type === 'expense'
-                ? (row.expenseRevenue || '0')
-                : (isNonBillable ? '0' : String(Math.round(Number(row.expenseRevenue || 0) * Number(effort || 0) * 100) / 100))
+              const isNonBillable = isServiceWp || row.billingControlCategory.trim().toLowerCase().includes('non')
+              const computedRevenue = isServiceWp
+                ? '0'
+                : row.type === 'expense'
+                  ? (row.expenseRevenue || '0')
+                  : (isNonBillable ? '0' : String(Math.round(Number(row.expenseRevenue || 0) * Number(effort || 0) * 100) / 100))
               return {
                 workPackageId: row.workPackageId, workPackageName: row.workPackageName, workPackageType: row.workPackageType,
                 type: row.type, resourceId: row.resourceId, deliveryServiceOrg: row.deliveryServiceOrg,
                 workitem: row.workItem, effort,
-                billingControlCategory: row.billingControlCategory,
+                billingControlCategory: isServiceWp ? 'Non-Billable' : row.billingControlCategory,
                 expenseCost: row.type === 'expense' ? (row.expenseCost || '0') : '0',
                 expenseRevenue: computedRevenue,
               }
@@ -2015,10 +2557,10 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
             if (row.status === 'Success') affectedWorkPackageIds.add(row.workPackageId)
           })
         } catch (error) {
-          const reason = error instanceof ApiError ? error.message : 'SAP did not return a confirmed result for this batch. Verify in SAP before retrying.'
+          const reason = error instanceof ApiError ? error.message : 'SAP did not return a confirmed result for this batch. Click Verify & Retry to check live SAP safely.'
           const unknown = !(error instanceof ApiError) || error.status >= 500
           batch.forEach(row => { row.status = unknown ? 'Unknown' : 'Failed'; row.reason = formatDemandReasonWithNames(reason, row) })
-          targetIndices.slice(offset + batch.length).forEach(index => { rows[index].status = 'Not attempted'; rows[index].reason = 'This row was not sent because the previous SAP batch could not be verified.' })
+          createIndices.slice(offset + batch.length).forEach(index => { rows[index].status = 'Not attempted'; rows[index].reason = 'This row was not sent because the previous SAP batch could not be verified.' })
           processed = targetIndices.length
           setDemandBulkRows([...rows]); setDemandBulkProgress(100); downloadDemandBulkResult(rows)
           await refreshAffectedSummaries()
@@ -2026,7 +2568,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         }
         processed += batch.length
         if (batch.some(row => row.status === 'Unknown' || row.status === 'Not attempted')) {
-          targetIndices.slice(offset + batch.length).forEach(index => { rows[index].status = 'Not attempted'; rows[index].reason = 'This row was not sent because the previous SAP batch could not be verified.' })
+          createIndices.slice(offset + batch.length).forEach(index => { rows[index].status = 'Not attempted'; rows[index].reason = 'This row was not sent because the previous SAP batch could not be verified.' })
           setDemandBulkRows([...rows]); setDemandBulkProgress(Math.round(processed / targetIndices.length * 100)); downloadDemandBulkResult(rows)
           await refreshAffectedSummaries()
           return
@@ -2036,6 +2578,153 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       setDemandBulkRows([...rows]); setDemandBulkProgress(100); downloadDemandBulkResult(rows)
       await refreshAffectedSummaries()
     } finally { setDemandBulkWorking(false) }
+  }
+  const submitDemandBulk = async () => {
+    if (demandBulkWorking || demandBulkValidating || !demandBulkRows.length) return
+    const isRetry = demandBulkRows.some(row => row.status)
+    const targetIndices = isRetry
+      ? demandBulkRows.map((row, index) => (!row.error && (row.status === 'Failed' || row.status === 'Not attempted') ? index : -1)).filter(index => index >= 0)
+      : demandBulkRows.map((row, index) => (!row.error ? index : -1)).filter(index => index >= 0)
+    if (!targetIndices.length) return
+    await executeDemandBulkRows(demandBulkRows, targetIndices, 'Posting demand records')
+  }
+  const verifyAndRetryDemandBulk = async () => {
+    if (demandBulkWorking || demandBulkValidating || !demandBulkRows.length) return
+    const isVerifyCandidate = (row: DemandBulkRow) =>
+      (!row.error && (row.status === 'Unknown' || row.status === 'Not attempted')) || row.error === 'Verify in SAP'
+    const candidateIndices = demandBulkRows
+      .map((row, index) => (isVerifyCandidate(row) ? index : -1))
+      .filter(index => index >= 0)
+    if (!candidateIndices.length) return
+
+    setDemandBulkProgressLabel('Verifying timed-out demands against live SAP...')
+    setDemandBulkWorking(true)
+    setDemandBulkProgress(10)
+
+    try {
+      const affectedWpIds = [...new Set(candidateIndices.map(idx => demandBulkRows[idx].workPackageId).filter(Boolean))]
+      const liveGroupedByWp = new Map<string, GroupedSapDemand[]>()
+      const allLiveGrouped: GroupedSapDemand[] = []
+
+      await Promise.all(affectedWpIds.map(async wpId => {
+        const pkg = all.find(item => item.id.trim().toUpperCase() === wpId.trim().toUpperCase())
+        const sampleRow = demandBulkRows.find(r => r.workPackageId.trim().toUpperCase() === wpId.trim().toUpperCase())
+        const details = await projectService.getWorkPackageDemandDetails({
+          projectId,
+          id: pkg?.id || wpId,
+          name: pkg?.name || sampleRow?.workPackageName || '',
+          type: pkg?.type || sampleRow?.workPackageType,
+        }).catch(() => null)
+        if (details) {
+          const grouped = groupSapDemandsForBulk(projectId, pkg?.id || wpId, pkg?.name || sampleRow?.workPackageName || '', details.team)
+          liveGroupedByWp.set(wpId.trim().toUpperCase(), grouped)
+          allLiveGrouped.push(...grouped)
+        }
+      }))
+
+      const liveByDemandId = buildDemandLiveLookup(allLiveGrouped)
+      const normBill = (value: string) => (value.trim().toLowerCase().includes('non') ? 'NON_BILL' : 'BILL')
+      const consumedLiveIds = new Set<string>()
+      const reconciledRows = demandBulkRows.map(row => ({ ...row }))
+      const stillPendingIndices: number[] = []
+      let verifiedAlreadySaved = 0
+
+      for (const idx of candidateIndices) {
+        const row = reconciledRows[idx]
+        if (row.error === 'Verify in SAP') {
+          row.error = undefined
+          row.errors = undefined
+        }
+        const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName)
+        if (row.action === 'update') {
+          const live = row.demandId ? liveByDemandId.get(row.demandId.trim().toUpperCase()) : undefined
+          if (live) {
+            const targetEffort = numeric(row.type === 'team' ? row.plannedEffort : row.type === 'additional' ? row.quantity : '')
+            const effortMatches = row.type === 'expense' || Math.abs(live.effort - targetEffort) < 1e-4
+            const expenseCostMatches = row.type !== 'expense' || Math.abs(live.totalCost - numeric(row.expenseCost)) < 0.01
+            const allMatch = live.sapKey.resourceId.trim().toUpperCase() === row.resourceId.trim().toUpperCase()
+              && (row.type === 'expense' || live.sapKey.deliveryServiceOrg.trim().toUpperCase() === row.deliveryServiceOrg.trim().toUpperCase())
+              && (row.type === 'expense' || live.sapKey.workitem.trim().toUpperCase() === (row.workItem || '').trim().toUpperCase())
+              && (isServiceWp || normBill(live.billingControlCategory) === normBill(row.billingControlCategory))
+              && effortMatches
+              && expenseCostMatches
+            if (allMatch) {
+              row.status = 'Updated'
+              row.reason = 'Verified in SAP (already updated)'
+              row.originalLiveDemand = live
+              verifiedAlreadySaved += 1
+            } else {
+              row.originalLiveDemand = live
+              stillPendingIndices.push(idx)
+            }
+          } else {
+            stillPendingIndices.push(idx)
+          }
+        } else {
+          const wpDemands = liveGroupedByWp.get(row.workPackageId.trim().toUpperCase()) || []
+          const targetEffort = numeric(row.type === 'team' ? row.plannedEffort : row.type === 'additional' ? row.quantity : '')
+          const expectedBilling = isServiceWp ? 'NON_BILL' : normBill(row.billingControlCategory)
+          const matched = wpDemands.find(live => {
+            if (consumedLiveIds.has(live.demandId)) return false
+            if (live.type !== row.type) return false
+            if (live.sapKey.resourceId.trim().toUpperCase() !== row.resourceId.trim().toUpperCase()) return false
+            if (row.type !== 'expense' && live.sapKey.deliveryServiceOrg.trim().toUpperCase() !== row.deliveryServiceOrg.trim().toUpperCase()) return false
+            if (row.type !== 'expense' && live.sapKey.workitem.trim().toUpperCase() !== (row.workItem || '').trim().toUpperCase()) return false
+            if (normBill(live.billingControlCategory) !== expectedBilling) return false
+            if (row.type === 'expense') return Math.abs(live.totalCost - numeric(row.expenseCost)) < 0.01
+            return Math.abs(live.effort - targetEffort) < 1e-4
+          })
+          if (matched) {
+            consumedLiveIds.add(matched.demandId)
+            row.status = 'Success'
+            row.demandId = matched.demandId
+            row.reason = 'Verified in SAP (already created)'
+            verifiedAlreadySaved += 1
+          } else {
+            stillPendingIndices.push(idx)
+          }
+        }
+      }
+
+      setDemandBulkRows([...reconciledRows])
+
+      if (!stillPendingIndices.length) {
+        setDemandBulkProgress(100)
+        const targetPackages = all.filter(item => affectedWpIds.some(id => id.trim().toUpperCase() === item.id.trim().toUpperCase()))
+        if (targetPackages.length) {
+          const refreshedEntries = await Promise.all(targetPackages.map(async item => [
+            item.id,
+            await fetchWorkPackageBudgetSummary(projectId, { id: item.id, name: item.name, type: item.type }, projectCurrency),
+          ] as const))
+          onBudgetSummariesChange(current => ({ ...current, ...Object.fromEntries(refreshedEntries) }))
+          window.dispatchEvent(new CustomEvent('demand-set-bulk-updated', { detail: { projectId, workPackageIds: affectedWpIds } }))
+        }
+        downloadDemandBulkResult(reconciledRows)
+        setDemandBulkWorking(false)
+        onMessage({
+          type: 'success',
+          title: 'All timed-out demands verified in SAP',
+          message: `${verifiedAlreadySaved} demand record${verifiedAlreadySaved === 1 ? '' : 's'} had already completed in SAP. No duplicate upload was needed.`,
+        })
+        return
+      }
+
+      await executeDemandBulkRows(
+        reconciledRows,
+        stillPendingIndices,
+        verifiedAlreadySaved > 0
+          ? `Verified ${verifiedAlreadySaved} in SAP · Retrying ${stillPendingIndices.length} pending demand${stillPendingIndices.length === 1 ? '' : 's'}`
+          : `Retrying ${stillPendingIndices.length} pending demand${stillPendingIndices.length === 1 ? '' : 's'} in SAP`,
+        true,
+      )
+    } catch (error) {
+      setDemandBulkWorking(false)
+      onMessage({
+        type: 'error',
+        title: 'Live SAP verification failed',
+        message: error instanceof ApiError ? error.message : 'Unable to verify existing demands in SAP right now. Try again in a moment.',
+      })
+    }
   }
   const parseBulkFile = async (file?: File) => {
     if (!file) return
@@ -2157,7 +2846,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         for (const { source, sourceRow } of rawCandidates) {
           const rawType = String(pick(source, 'Work Package Type')).trim()
           const parsedType = internalProject ? 'resource' : normalizeBulkWorkPackageType(rawType)
-          const type: 'resource' | 'service' = parsedType || 'resource'
+          const type: 'resource' | 'service' | '' = parsedType || ''
           const workPackageId = String(pick(source, 'Work Package ID')).trim()
           const name = String(pick(source, 'Name')).trim()
           const description = String(pick(source, 'Description')).trim()
@@ -2302,8 +2991,8 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
                       normalizedQty = parsedQty.normalized
                     }
                   } else {
-                    if (service) errors.push('Remove Service')
-                    if (quantityRaw) errors.push('Remove Quantity')
+                    if (service) errors.push('Service not allowed')
+                    if (quantityRaw) errors.push('Quantity not allowed')
                   }
                 }
               } else {
@@ -2318,8 +3007,8 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
                   else if (!parsedQty.valid) errors.push('Invalid Quantity (>0)')
                   else normalizedQty = parsedQty.normalized
                 } else if (parsedType === 'resource') {
-                  if (service) errors.push('Remove Service')
-                  if (quantityRaw) errors.push('Remove Quantity')
+                  if (service) errors.push('Service not allowed')
+                  if (quantityRaw) errors.push('Quantity not allowed')
                 }
               }
 
@@ -2399,12 +3088,13 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
             name,
             description,
             type: matchedExisting ? matchedExisting.type : type,
+            rawType: matchedExisting ? '' : rawType,
             startDate,
             endDate,
             workItem,
-            service: matchedExisting ? matchedExisting.serviceName : (unit ? (unit.name || unit.code) : service),
+            service: matchedExisting ? (matchedExisting.type === 'service' ? matchedExisting.serviceName : service) : (unit ? (unit.name || unit.code) : service),
             unitId: unit?.code || '',
-            unitQuantity: matchedExisting ? (matchedExisting.type === 'service' ? normalizedQty : '') : normalizedQty,
+            unitQuantity: matchedExisting ? (matchedExisting.type === 'service' ? normalizedQty : quantityRaw) : normalizedQty,
             status: '',
             reason: '',
             error,
@@ -2452,25 +3142,25 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       setBulkValidating(false)
     }
   }
-  const submitBulk = async () => {
-    if (!bulkRows.length || bulkWorking || bulkValidating) return
-    const isRetry = bulkRows.some(row => row.status)
-    const targetIndices = isRetry
-      ? bulkRows.map((row, idx) => (!row.error && (row.status === 'Failed' || row.status === 'Not attempted') ? idx : -1)).filter(idx => idx >= 0)
-      : bulkRows.map((row, idx) => (!row.error ? idx : -1)).filter(idx => idx >= 0)
+  const executeBulkRows = async (
+    initialRows: BulkWorkPackageRow[],
+    targetIndices: number[],
+    progressLabel = 'Posting work packages to SAP',
+    keepWorkingOpen = false,
+  ) => {
     if (!targetIndices.length) return
-
     const targetIndexSet = new Set(targetIndices)
-    const rows = bulkRows.map((row, idx) => {
+    const rows = initialRows.map((row, idx) => {
       if (targetIndexSet.has(idx)) return { ...row, status: '', reason: '' }
-      if (row.error) return { ...row, status: 'Failed', reason: row.error }
+      if (row.error && !row.status) return { ...row, status: 'Failed', reason: row.error }
       return { ...row }
     })
     const totalToProcess = targetIndices.length
     let processed = 0
     const createdPackages: Array<{ id: string; name: string; description: string; type: string; startDate: string; endDate: string; unitId: string; unitQuantity: string }> = []
+    setBulkProgressLabel(progressLabel)
     setBulkWorking(true)
-    setBulkProgress(0)
+    setBulkProgress(keepWorkingOpen ? 25 : 0)
 
     const refreshLiveWorkspace = async () => {
       const refreshed = await projectService.getWorkspace(projectId).catch(() => null)
@@ -2484,9 +3174,9 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
     }
 
     try {
-      // 1. Update modified existing work packages via SAP $batch PATCH (with automatic fallback if backend lacks batch endpoint)
+      // 1. Update modified existing work packages via SAP $batch PATCH (chunked at 20 to avoid 90s SAP timeouts)
       const updateIndices = targetIndices.filter(idx => rows[idx].action === 'update')
-      const updateBatchSize = 50
+      const updateBatchSize = 20
       let fallbackToSinglePatch = false
       for (let offset = 0; offset < updateIndices.length; offset += updateBatchSize) {
         const batchIdx = updateIndices.slice(offset, offset + updateBatchSize)
@@ -2540,7 +3230,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
               fallbackToSinglePatch = true
             } else {
               const message = error instanceof ApiError ? error.message : 'Unable to update this batch of work packages in SAP.'
-              batch.forEach(row => { row.status = 'Failed'; row.reason = message })
+              batch.forEach(row => { row.status = 'Unknown'; row.reason = message })
               processed += batch.length
               setBulkRows([...rows])
               setBulkProgress(Math.round((processed / totalToProcess) * 100))
@@ -2569,9 +3259,9 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
         }
       }
 
-      // 2. Create new work packages via SAP $batch (auto-assigning default SAP Work Items like Manual Create)
+      // 2. Create new work packages via SAP $batch (chunked at 15 so even 500+ WP projects stay safely under SAP's 90s timeout)
       const createIndices = targetIndices.filter(idx => rows[idx].action === 'create')
-      const batchSize = 50
+      const batchSize = 15
       for (let offset = 0; offset < createIndices.length; offset += batchSize) {
         const batchIdx = createIndices.slice(offset, offset + batchSize)
         const batch = batchIdx.map(idx => rows[idx])
@@ -2582,7 +3272,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
             workPackages: batch.map(({ name, description, type, startDate, endDate, unitId, unitQuantity }) => ({
               workPackageName: name,
               description,
-              type,
+              type: type === 'service' ? 'service' : 'resource',
               startDate,
               endDate,
               ...(type === 'service' ? { unitId, unitQuantity } : {}),
@@ -2595,15 +3285,15 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
               || (row.status === 'Success' && outcome?.failedWorkItems?.length
                 ? `Created in SAP, but work items not assigned: ${outcome.failedWorkItems.join(', ')}.`
                 : row.status === 'Unknown'
-                  ? 'SAP did not return a result for this row. Verify in SAP before retrying.'
+                  ? 'SAP did not return a result for this row. Click Verify & Retry to check live SAP safely.'
                   : '')
             if (row.status === 'Success') {
               row.workPackageId = outcome?.workPackageId || row.workPackageId
-              createdPackages.push({ id: row.workPackageId, name: row.name, description: row.description, type: row.type, startDate: row.startDate, endDate: row.endDate, unitId: row.unitId, unitQuantity: row.unitQuantity })
+              createdPackages.push({ id: row.workPackageId, name: row.name, description: row.description, type: row.type === 'service' ? 'service' : 'resource', startDate: row.startDate, endDate: row.endDate, unitId: row.unitId, unitQuantity: row.unitQuantity })
             }
           })
         } catch (error) {
-          const message = error instanceof ApiError ? error.message : 'SAP did not return a row result. Verify this batch in SAP before retrying to avoid duplicates.'
+          const message = error instanceof ApiError ? error.message : 'SAP did not return a row result. Click Verify & Retry to check live SAP before retrying.'
           batch.forEach(row => { row.status = 'Unknown'; row.reason = message })
           createIndices.slice(offset + batchSize).forEach(idx => {
             rows[idx].status = 'Not attempted'
@@ -2636,7 +3326,7 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       await refreshLiveWorkspace()
       downloadBulkResult(rows)
     } catch (error) {
-      const message = error instanceof ApiError ? error.message : 'SAP did not return a row result. Verify these entries in SAP before retrying to avoid duplicates.'
+      const message = error instanceof ApiError ? error.message : 'SAP did not return a row result. Click Verify & Retry to check live SAP safely.'
       const failed = rows.map(row => row.status ? row : ({ ...row, status: 'Unknown', reason: message }))
       setBulkRows(failed)
       setBulkProgress(100)
@@ -2644,6 +3334,125 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       downloadBulkResult(failed)
     } finally {
       setBulkWorking(false)
+    }
+  }
+  const submitBulk = async () => {
+    if (!bulkRows.length || bulkWorking || bulkValidating) return
+    const isRetry = bulkRows.some(row => row.status)
+    const targetIndices = isRetry
+      ? bulkRows.map((row, idx) => (!row.error && (row.status === 'Failed' || row.status === 'Not attempted') ? idx : -1)).filter(idx => idx >= 0)
+      : bulkRows.map((row, idx) => (!row.error ? idx : -1)).filter(idx => idx >= 0)
+    if (!targetIndices.length) return
+    await executeBulkRows(bulkRows, targetIndices, 'Posting work packages to SAP')
+  }
+  const verifyAndRetryBulk = async () => {
+    if (!bulkRows.length || bulkWorking || bulkValidating) return
+    const isVerifyCandidate = (row: BulkWorkPackageRow) =>
+      (!row.error && (row.status === 'Unknown' || row.status === 'Not attempted')) || row.error === 'Verify in SAP'
+    const candidateIndices = bulkRows
+      .map((row, idx) => (isVerifyCandidate(row) ? idx : -1))
+      .filter(idx => idx >= 0)
+    if (!candidateIndices.length) return
+
+    setBulkProgressLabel('Verifying timed-out rows against live SAP...')
+    setBulkWorking(true)
+    setBulkProgress(10)
+
+    try {
+      const refreshed = await projectService.getWorkspace(projectId)
+      const liveWps = refreshed?.workPackages || []
+      onWorkPackagesChange(liveWps)
+      setCreated([])
+      setDrafts(Object.fromEntries(liveWps.map(item => [item.id, { name: item.name, description: item.description || '', startDate: dateInputValue(item.startDate || ''), endDate: dateInputValue(item.endDate || ''), unitQuantity: item.unitQuantity || '' }])))
+
+      const liveById = new Map(liveWps.map(wp => [wp.id.trim().toUpperCase(), wp]))
+      const liveByName = new Map(liveWps.map(wp => [wp.name.trim().toLowerCase(), wp]))
+
+      const reconciledRows = bulkRows.map(row => ({ ...row }))
+      const stillPendingIndices: number[] = []
+      let verifiedAlreadySaved = 0
+
+      for (const idx of candidateIndices) {
+        const row = reconciledRows[idx]
+        if (row.error === 'Verify in SAP') {
+          row.error = undefined
+          row.errors = undefined
+        }
+        if (row.action === 'create') {
+          const matched = (row.workPackageId ? liveById.get(row.workPackageId.trim().toUpperCase()) : undefined)
+            || liveByName.get(row.name.trim().toLowerCase())
+          if (matched) {
+            row.status = 'Success'
+            row.workPackageId = matched.id
+            row.reason = 'Verified in SAP (already created)'
+            verifiedAlreadySaved += 1
+          } else {
+            stillPendingIndices.push(idx)
+          }
+        } else {
+          const matched = row.workPackageId ? liveById.get(row.workPackageId.trim().toUpperCase()) : undefined
+          if (matched) {
+            const liveStart = dateInputValue(matched.startDate || '')
+            const liveEnd = dateInputValue(matched.endDate || '')
+            const liveDesc = matched.description || ''
+            const qtyMatches = row.type !== 'service' || (() => {
+              const a = Number(String(matched.unitQuantity || '').trim())
+              const b = Number(String(row.unitQuantity || '').trim())
+              return Number.isFinite(a) && Number.isFinite(b) ? Math.abs(a - b) < 1e-9 : String(matched.unitQuantity || '').trim() === String(row.unitQuantity || '').trim()
+            })()
+            const allMatch = matched.name.trim() === row.name.trim()
+              && liveDesc.trim() === (row.description || '').trim()
+              && liveStart === row.startDate
+              && liveEnd === row.endDate
+              && qtyMatches
+            if (allMatch) {
+              row.status = 'Updated'
+              row.reason = 'Verified in SAP (already updated)'
+              row.originalName = matched.name
+              row.originalDescription = liveDesc
+              row.originalStartDate = liveStart
+              row.originalEndDate = liveEnd
+              if (row.type === 'service') row.originalUnitQuantity = matched.unitQuantity || ''
+              verifiedAlreadySaved += 1
+            } else {
+              row.originalName = matched.name
+              stillPendingIndices.push(idx)
+            }
+          } else {
+            stillPendingIndices.push(idx)
+          }
+        }
+      }
+
+      setBulkRows([...reconciledRows])
+
+      if (!stillPendingIndices.length) {
+        setBulkProgress(100)
+        downloadBulkResult(reconciledRows)
+        setBulkWorking(false)
+        onMessage({
+          type: 'success',
+          title: 'All timed-out rows verified in SAP',
+          message: `${verifiedAlreadySaved} work package${verifiedAlreadySaved === 1 ? '' : 's'} had already completed in SAP. No duplicate upload was needed.`,
+        })
+        return
+      }
+
+      await executeBulkRows(
+        reconciledRows,
+        stillPendingIndices,
+        verifiedAlreadySaved > 0
+          ? `Verified ${verifiedAlreadySaved} in SAP · Retrying ${stillPendingIndices.length} pending row${stillPendingIndices.length === 1 ? '' : 's'}`
+          : `Retrying ${stillPendingIndices.length} pending work package${stillPendingIndices.length === 1 ? '' : 's'} in SAP`,
+        true,
+      )
+    } catch (error) {
+      setBulkWorking(false)
+      onMessage({
+        type: 'error',
+        title: 'Live SAP verification failed',
+        message: error instanceof ApiError ? error.message : 'Unable to verify existing work packages in SAP right now. Try again in a moment.',
+      })
     }
   }
   const submit = async () => {
@@ -3044,32 +3853,74 @@ function WorkPackages({ internalProject, onOpen, onMessage, existing, created, s
       const bulkHasResults = bulkRows.some(row => row.status)
       const bulkValidRows = bulkRows.filter(row => !row.error)
       const bulkInvalidCount = bulkRows.length - bulkValidRows.length
-      const bulkCanRetry = bulkHasResults && bulkRows.some(row => !row.error && (row.status === 'Failed' || row.status === 'Not attempted'))
+      const bulkVerifyRetryCount = bulkHasResults
+        ? bulkRows.filter(row => !row.error && (row.status === 'Unknown' || row.status === 'Not attempted')).length
+        : bulkRows.filter(row => row.error === 'Verify in SAP').length
+      const bulkShowVerifyRetry = !bulkWorking && !bulkValidating && bulkVerifyRetryCount > 0 && (bulkHasResults || bulkValidRows.length === 0)
+      const bulkHasFailedRows = bulkHasResults
+        ? bulkRows.some(row => row.status === 'Failed')
+        : bulkRows.some(row => Boolean(row.error) && row.error !== 'Verify in SAP')
+      const bulkShowReupload = !bulkWorking && !bulkValidating && (bulkHasResults ? bulkHasFailedRows : (bulkValidRows.length === 0 && bulkHasFailedRows))
       const bulkPrimaryLabel = bulkWorking
         ? 'Posting...'
         : bulkValidating
           ? 'Validating...'
-          : bulkHasResults
-            ? 'Retry failed rows'
-            : bulkInvalidCount > 0
+          : bulkInvalidCount > 0
+            ? (bulkValidRows.length > 0
               ? (bulkValidRows.every(row => row.action === 'update')
                 ? `Update valid work packages (${bulkValidRows.length})`
                 : bulkValidRows.some(row => row.action === 'update')
                   ? `Save & create valid (${bulkValidRows.length})`
                   : `Create valid work packages (${bulkValidRows.length})`)
-              : bulkRows.every(row => row.action === 'update')
-                ? 'Update work packages'
+              : (bulkRows.every(row => row.action === 'update')
+                ? 'Update valid work packages (0)'
                 : bulkRows.some(row => row.action === 'update')
-                  ? 'Save & create work packages'
-                  : 'Create work packages'
-      return <div className="work-package-modal-backdrop" role="presentation" onMouseDown={() => !bulkWorking && !bulkValidating && setBulkOpen(false)}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${bulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bulk-work-package-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Budget</p><h2 id="bulk-work-package-title">Work packages Bulk Upload</h2></div><button type="button" className="text-button" onClick={() => setBulkOpen(false)} disabled={bulkWorking || bulkValidating}>Close</button></div>{!bulkRows.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={bulkWorking || bulkValidating} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label>{internalProject ? <button className="secondary bulk-sample-download" type="button" onClick={downloadInternalWorkPackageTemplate}>↓ Download sample Excel template</button> : <a className="secondary bulk-sample-download" href="#download-wp-template" onClick={event => { event.preventDefault(); void downloadWorkPackageSampleTemplate() }}>{downloadingWorkPackageTemplate ? 'Preparing live template...' : '↓ Download sample Excel template'}</a>}</div>}{bulkRows.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{bulkHasResults ? 'Results' : 'Preview'} ({bulkRows.length} row{bulkRows.length === 1 ? '' : 's'})</strong><span className="demand-bulk-type-counts">New: {bulkRows.filter(row => row.action === 'create').length} · Update: {bulkRows.filter(row => row.action === 'update').length}{!bulkHasResults && !bulkValidating && bulkInvalidCount > 0 ? ` · Ready: ${bulkValidRows.length} · Errors: ${bulkInvalidCount}` : ''}{bulkSkippedUnchanged > 0 ? ` · Unchanged skipped: ${bulkSkippedUnchanged}` : ''}{bulkSkippedSuccess > 0 ? ` · Success skipped: ${bulkSkippedSuccess}` : ''}</span></div>{(bulkValidating || bulkHasResults) && <span>{bulkValidating ? 'Validating uploaded rows against SAP...' : `${bulkRows.filter(row => row.status === 'Success' || row.status === 'Updated').length} succeeded · ${bulkRows.filter(row => row.status === 'Failed').length} failed · ${bulkRows.filter(row => row.status === 'Unknown').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Action</th><th>Work Package ID</th>{!internalProject && <th>Type</th>}<th>Name</th><th>Description</th><th>Start</th><th>End</th>{internalProject ? <th>Work Item</th> : <><th>Service</th><th>Quantity</th></>}{bulkHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{bulkRows.map((row, index) => <tr key={`${row.sourceRow}-${row.workPackageId || row.name}-${index}`}><td>{row.action === 'update' ? 'Update' : 'New'}</td><td>{row.workPackageId || 'Auto'}</td>{!internalProject && <td>{row.type === 'service' ? 'Service Based (Unit)' : 'Resource Based (Time)'}</td>}<td>{row.name || '—'}</td><td>{row.description || '—'}</td><td>{row.startDate || '—'}</td><td>{row.endDate || '—'}</td>{internalProject ? <td>{row.workItem || '—'}</td> : <><td>{row.service || '—'}</td><td>{row.unitQuantity || '—'}</td></>}{bulkHasResults ? <><td className={`bulk-result-status ${row.status === 'Updated' ? 'success' : (row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason ? <div className="bulk-validation-list">{row.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : <td className={bulkValidating ? 'checking' : row.error ? 'invalid' : 'valid'}>{bulkValidating ? 'Validating...' : row.errors?.length ? <div className="bulk-validation-list">{row.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{bulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting work packages to SAP</strong><span>{bulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${bulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={() => setBulkOpen(false)} disabled={bulkWorking || bulkValidating}>Cancel</button>{bulkRows.length > 0 && <><button type="button" className="secondary" onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()} disabled={bulkWorking || bulkValidating}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden disabled={bulkWorking || bulkValidating} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /><button type="button" className="secondary" onClick={() => downloadBulkResult()} disabled={bulkWorking || bulkValidating}>Download results</button><button type="button" className="primary" onClick={() => void submitBulk()} disabled={bulkWorking || bulkValidating || (bulkHasResults ? !bulkCanRetry : bulkValidRows.length === 0)}>{bulkPrimaryLabel}</button></>}</div></div></div>
+                  ? 'Save & create valid (0)'
+                  : 'Create valid work packages (0)'))
+            : bulkRows.every(row => row.action === 'update')
+              ? 'Update work packages'
+              : bulkRows.some(row => row.action === 'update')
+                ? 'Save & create work packages'
+                : 'Create work packages'
+      return <div className="work-package-modal-backdrop" role="presentation" onMouseDown={() => !bulkWorking && !bulkValidating && setBulkOpen(false)}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${bulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="bulk-work-package-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Budget</p><h2 id="bulk-work-package-title">Workpackages bulk upload</h2></div></div>{!bulkRows.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop" onDragOver={event => { event.preventDefault(); event.currentTarget.classList.add('is-dragging') }} onDragLeave={event => event.currentTarget.classList.remove('is-dragging')} onDrop={event => { event.preventDefault(); event.currentTarget.classList.remove('is-dragging'); const file = event.dataTransfer.files?.[0]; if (file && !bulkWorking && !bulkValidating) void parseBulkFile(file) }}><span className="bulk-file-drop-icon" aria-hidden="true"><BulkCloudUploadIcon /></span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={bulkWorking || bulkValidating} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label>{internalProject ? <button className="bulk-sample-download" type="button" onClick={downloadInternalWorkPackageTemplate}><BulkDownloadIcon /><span>Download sample Excel template</span></button> : <a className="bulk-sample-download" href="#download-wp-template" onClick={event => { event.preventDefault(); void downloadWorkPackageSampleTemplate() }}><BulkDownloadIcon /><span>{downloadingWorkPackageTemplate ? 'Preparing live template...' : 'Download sample Excel template'}</span></a>}</div>}{bulkRows.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{bulkHasResults ? 'Results' : 'Preview'} ({bulkRows.length} row{bulkRows.length === 1 ? '' : 's'})</strong><span className="demand-bulk-type-counts">New: {bulkRows.filter(row => row.action === 'create').length} · Update: {bulkRows.filter(row => row.action === 'update').length}{!bulkHasResults && !bulkValidating && bulkInvalidCount > 0 ? ` · Ready: ${bulkValidRows.length} · Errors: ${bulkInvalidCount}` : ''}{bulkSkippedUnchanged > 0 ? ` · Unchanged skipped: ${bulkSkippedUnchanged}` : ''}{bulkSkippedSuccess > 0 ? ` · Success skipped: ${bulkSkippedSuccess}` : ''}</span></div>{(bulkValidating || bulkHasResults) && <span>{bulkValidating ? 'Validating uploaded rows against SAP...' : `${bulkRows.filter(row => row.status === 'Success' || row.status === 'Updated').length} succeeded · ${bulkRows.filter(row => row.status === 'Failed').length} failed · ${bulkRows.filter(row => row.status === 'Unknown' || row.status === 'Not attempted').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Action</th><th>Work Package ID</th>{!internalProject && <th>Type</th>}<th>Name</th><th>Description</th><th>Start</th><th>End</th>{internalProject ? <th>Work Item</th> : <><th>Service</th><th>Quantity</th></>}{bulkHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{bulkRows.map((row, index) => <tr key={`${row.sourceRow}-${row.workPackageId || row.name}-${index}`}><td>{row.action === 'update' ? 'Update' : 'New'}</td><td>{row.workPackageId || 'Auto'}</td>{!internalProject && <td>{row.type === 'service' ? 'Service Based (Unit)' : row.type === 'resource' ? 'Resource Based (Time)' : (row.rawType || '—')}</td>}<td>{row.name || '—'}</td>{row.description?.trim() ? <td>{row.description}</td> : <td className="not-applicable">N/A</td>}<td>{formatIsoAsDdMmYyyy(row.startDate)}</td><td>{formatIsoAsDdMmYyyy(row.endDate)}</td>{internalProject ? <td>{row.workItem || '—'}</td> : <>{row.service?.trim() ? <td>{row.service}</td> : row.type === 'resource' ? <td className="not-applicable">N/A</td> : <td>—</td>}{row.unitQuantity?.trim() ? <td>{row.unitQuantity}</td> : row.type === 'resource' ? <td className="not-applicable">N/A</td> : <td>—</td>}</>}{bulkHasResults ? <><td className={`bulk-result-status ${row.status === 'Updated' ? 'success' : (row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason ? <div className="bulk-validation-list">{row.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : <td className={bulkValidating ? 'checking' : row.error ? 'invalid' : 'valid'}>{bulkValidating ? 'Validating...' : row.errors?.length ? <div className="bulk-validation-list">{row.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{bulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>{bulkProgressLabel}</strong><span>{bulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${bulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={() => setBulkOpen(false)} disabled={bulkWorking || bulkValidating}>Cancel</button>{bulkRows.length > 0 && <><button type="button" className="secondary" onClick={() => downloadBulkResult()} disabled={bulkWorking || bulkValidating}>Download results</button>{bulkShowReupload && <><button type="button" className={bulkShowVerifyRetry ? 'secondary' : 'primary'} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} /></>}{bulkShowVerifyRetry ? <button type="button" className="primary" onClick={() => void verifyAndRetryBulk()} disabled={bulkWorking || bulkValidating}>Verify &amp; Retry ({bulkVerifyRetryCount})</button> : (!bulkShowReupload && (!bulkHasResults || bulkWorking || bulkValidating)) && <button type="button" className="primary" onClick={() => void submitBulk()} disabled={bulkWorking || bulkValidating || bulkValidRows.length === 0}>{bulkPrimaryLabel}</button>}</>}</div></div></div>
     })()}
     {demandBulkOpen && (() => {
       const demandHasResults = demandBulkRows.some(row => row.status)
-      const demandValidCount = demandBulkRows.filter(row => !row.error).length
+      const demandValidRows = demandBulkRows.filter(row => !row.error)
+      const demandValidCount = demandValidRows.length
       const demandInvalidCount = demandBulkRows.length - demandValidCount
-      const demandCanRetry = demandHasResults && demandBulkRows.some(row => !row.error && (row.status === 'Failed' || row.status === 'Not attempted'))
-      return <div className="work-package-modal-backdrop" role="presentation" onMouseDown={closeDemandBulkUpload}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${demandBulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="demand-bulk-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Work package details</p><h2 id="demand-bulk-title">Demand Set Bulk Upload</h2></div><button type="button" className="text-button" onClick={closeDemandBulkUpload} disabled={demandBulkWorking || demandBulkValidating}>Close</button></div>{!demandBulkRows.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload demand Excel file</strong><small>Choose a completed demand template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={demandBulkWorking || demandBulkValidating} onChange={event => { void parseDemandBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="secondary bulk-sample-download" href="#download-demand-template" onClick={event => { event.preventDefault(); void downloadDemandSampleTemplate() }}>{downloadingDemandTemplate ? 'Preparing template...' : '↓ Download sample Excel template'}</a></div>}{demandBulkRows.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{demandHasResults ? 'Results' : 'Preview'} ({demandBulkRows.length} rows)</strong><span className="demand-bulk-type-counts">Teams: {demandBulkRows.filter(row => row.type === 'team').length} · Additional Resources: {demandBulkRows.filter(row => row.type === 'additional').length} · Expenses: {demandBulkRows.filter(row => row.type === 'expense').length}{!demandHasResults && !demandBulkValidating && demandInvalidCount > 0 ? ` · Ready: ${demandValidCount} · Errors: ${demandInvalidCount}` : ''}{demandSkippedSuccess > 0 ? ` · Success skipped: ${demandSkippedSuccess}` : ''}</span></div>{(demandBulkValidating || demandHasResults) && <span>{demandBulkValidating ? 'Validating demand rows & fetching SAP rates...' : `${demandBulkRows.filter(row => row.status === 'Success').length} succeeded (Teams: ${demandBulkRows.filter(row => row.status === 'Success' && row.type === 'team').length}, ADL: ${demandBulkRows.filter(row => row.status === 'Success' && row.type === 'additional').length}, Expenses: ${demandBulkRows.filter(row => row.status === 'Success' && row.type === 'expense').length}) · ${demandBulkRows.filter(row => row.status === 'Failed').length} failed · ${demandBulkRows.filter(row => row.status === 'Unknown').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Work Package ID</th><th>Work Package Name</th><th>Demand Type</th><th>Resource / Expense Type</th><th>Delivery Organization</th><th>Work Item</th><th>Planned Effort</th><th>Billing Category</th><th>Quantity</th><th>Cost</th><th>Revenue</th>{demandHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{demandBulkRows.map((row, index) => <tr key={`${row.sourceRow}-${index}`}><td>{row.workPackageId || '—'}</td><td>{row.workPackageName || '—'}</td><td>{row.demandType || '—'}</td><td>{row.resourceName || row.resourceId || '—'}</td><td>{row.deliveryServiceOrgName || row.deliveryServiceOrg || '—'}</td><td>{row.workItemName || row.workItem || '—'}</td><td>{row.plannedEffort || '—'}</td><td>{row.billingControlCategory || '—'}</td><td>{row.quantity || '—'}</td><td>{row.expenseCost !== '' ? row.expenseCost : '—'}</td><td>{row.expenseRevenue !== '' ? row.expenseRevenue : '—'}</td>{demandHasResults ? <><td className={`bulk-result-status ${(row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason ? <div className="bulk-validation-list">{row.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : <td className={demandBulkValidating ? 'checking' : row.error ? 'invalid' : 'valid'}>{demandBulkValidating ? 'Validating...' : row.errors?.length ? <div className="bulk-validation-list">{row.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : row.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{demandBulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting demand records</strong><span>{demandBulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${demandBulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={closeDemandBulkUpload} disabled={demandBulkWorking || demandBulkValidating}>Cancel</button>{demandBulkRows.length > 0 && <><button type="button" className="secondary" onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()} disabled={demandBulkWorking || demandBulkValidating}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden disabled={demandBulkWorking || demandBulkValidating} onChange={event => { void parseDemandBulkFile(event.target.files?.[0]); event.target.value = '' }} /><button type="button" className="secondary" onClick={() => downloadDemandBulkResult()} disabled={demandBulkWorking || demandBulkValidating}>Download results</button><button type="button" className="primary" onClick={() => void submitDemandBulk()} disabled={demandBulkWorking || demandBulkValidating || (demandHasResults ? !demandCanRetry : demandValidCount === 0)}>{demandBulkWorking ? 'Posting...' : demandBulkValidating ? 'Validating...' : demandHasResults ? 'Retry failed demands' : demandInvalidCount > 0 ? `Create valid demands (${demandValidCount})` : 'Create demands'}</button></>}</div></div></div>
+      const demandVerifyRetryCount = demandHasResults
+        ? demandBulkRows.filter(row => !row.error && (row.status === 'Unknown' || row.status === 'Not attempted')).length
+        : demandBulkRows.filter(row => row.error === 'Verify in SAP').length
+      const demandShowVerifyRetry = !demandBulkWorking && !demandBulkValidating && demandVerifyRetryCount > 0 && (demandHasResults || demandValidCount === 0)
+      const demandHasFailedRows = demandHasResults
+        ? demandBulkRows.some(row => row.status === 'Failed')
+        : demandBulkRows.some(row => Boolean(row.error) && row.error !== 'Verify in SAP')
+      const demandShowReupload = !demandBulkWorking && !demandBulkValidating && (demandHasResults ? demandHasFailedRows : (demandValidCount === 0 && demandHasFailedRows))
+      const demandPrimaryLabel = demandBulkWorking
+        ? 'Posting...'
+        : demandBulkValidating
+          ? 'Validating...'
+          : demandInvalidCount > 0
+            ? (demandValidCount > 0
+              ? (demandValidRows.every(row => row.action === 'update')
+                ? `Update valid demands (${demandValidCount})`
+                : demandValidRows.some(row => row.action === 'update')
+                  ? `Save & create valid (${demandValidCount})`
+                  : `Create valid demands (${demandValidCount})`)
+              : (demandBulkRows.every(row => row.action === 'update')
+                ? 'Update valid demands (0)'
+                : demandBulkRows.some(row => row.action === 'update')
+                  ? 'Save & create valid (0)'
+                  : 'Create valid demands (0)'))
+            : demandBulkRows.every(row => row.action === 'update')
+              ? 'Update demands'
+              : demandBulkRows.some(row => row.action === 'update')
+                ? 'Save & create demands'
+                : 'Create demands'
+      const demandSucceededCount = demandBulkRows.filter(row => row.status === 'Success' || row.status === 'Updated').length
+      const modalContent = <div className="work-package-modal-backdrop" role="presentation" onMouseDown={closeDemandBulkUpload}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${demandBulkRows.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="demand-bulk-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Work package details</p><h2 id="demand-bulk-title">Demand set bulk upload</h2></div></div>{!demandBulkRows.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop" onDragOver={event => { event.preventDefault(); event.currentTarget.classList.add('is-dragging') }} onDragLeave={event => event.currentTarget.classList.remove('is-dragging')} onDrop={event => { event.preventDefault(); event.currentTarget.classList.remove('is-dragging'); const file = event.dataTransfer.files?.[0]; if (file && !demandBulkWorking && !demandBulkValidating) void parseDemandBulkFile(file) }}><span className="bulk-file-drop-icon" aria-hidden="true"><BulkCloudUploadIcon /></span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={demandBulkWorking || demandBulkValidating} onChange={event => { void parseDemandBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="bulk-sample-download" href="#download-demand-template" onClick={event => { event.preventDefault(); void downloadDemandSampleTemplate() }}><BulkDownloadIcon /><span>{downloadingDemandTemplate ? 'Preparing template...' : 'Download sample Excel template'}</span></a></div>}{demandBulkRows.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{demandHasResults ? 'Results' : 'Preview'} ({demandBulkRows.length} row{demandBulkRows.length === 1 ? '' : 's'})</strong><span className="demand-bulk-type-counts">New: {demandBulkRows.filter(row => row.action !== 'update').length} · Update: {demandBulkRows.filter(row => row.action === 'update').length} · Teams: {demandBulkRows.filter(row => row.type === 'team').length} · Additional Resources: {demandBulkRows.filter(row => row.type === 'additional').length} · Expenses: {demandBulkRows.filter(row => row.type === 'expense').length}{!demandHasResults && !demandBulkValidating && demandInvalidCount > 0 ? ` · Ready: ${demandValidCount} · Errors: ${demandInvalidCount}` : ''}{demandSkippedUnchanged > 0 ? ` · Unchanged skipped: ${demandSkippedUnchanged}` : ''}{demandSkippedSuccess > 0 ? ` · Completed skipped: ${demandSkippedSuccess}` : ''}</span></div>{(demandBulkValidating || demandHasResults) && <span>{demandBulkValidating ? 'Comparing uploaded rows against live SAP demands & rates...' : `${demandSucceededCount} succeeded (${demandBulkRows.filter(row => row.status === 'Success').length} created, ${demandBulkRows.filter(row => row.status === 'Updated').length} updated) · ${demandBulkRows.filter(row => row.status === 'Failed').length} failed · ${demandBulkRows.filter(row => row.status === 'Unknown' || row.status === 'Not attempted').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Action</th><th>Work Package ID</th><th>Work Package Name</th><th>Demand Type</th><th>Resource / Expense Type</th><th>Delivery Organization</th><th>Work Item</th><th>Planned Effort</th><th>Billing Category</th><th>Quantity</th><th>Cost</th><th>Revenue</th>{demandHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation / Changes</th>}</tr></thead><tbody>{demandBulkRows.map((row, index) => { const isServiceWp = isServiceWorkPackageType(row.workPackageType, row.workPackageName); return <tr key={`${row.sourceRow}-${row.demandId || index}`}><td>{row.action === 'update' ? 'Update' : 'New'}</td><td>{row.workPackageId || '—'}</td><td>{row.workPackageName || '—'}</td><td>{row.demandType || '—'}</td><td>{row.resourceName || row.resourceId || '—'}</td>{(row.deliveryServiceOrgName || row.deliveryServiceOrg)?.trim() ? <td>{row.deliveryServiceOrgName || row.deliveryServiceOrg}</td> : row.type === 'expense' ? <td className="not-applicable">N/A</td> : <td>—</td>}{(row.workItemName || row.workItem)?.trim() ? <td>{row.workItemName || row.workItem}</td> : row.type === 'expense' ? <td className="not-applicable">N/A</td> : <td>—</td>}{row.plannedEffort?.trim() ? <td>{row.plannedEffort}</td> : (row.type === 'additional' || row.type === 'expense') ? <td className="not-applicable">N/A</td> : <td>—</td>}{row.billingControlCategory?.trim() ? <td>{row.billingControlCategory}</td> : isServiceWp ? <td className="not-applicable">N/A</td> : <td>—</td>}{row.quantity?.trim() ? <td>{row.quantity}</td> : (row.type === 'team' || row.type === 'expense') ? <td className="not-applicable">N/A</td> : <td>—</td>}<td>{row.expenseCost !== '' ? row.expenseCost : '—'}</td>{row.expenseRevenue?.trim() ? <td>{row.expenseRevenue}</td> : (isServiceWp || row.type === 'expense') ? <td className="not-applicable">N/A</td> : <td>—</td>}{demandHasResults ? <><td className={`bulk-result-status ${row.status === 'Updated' ? 'success' : (row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason ? <div className="bulk-validation-list">{row.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : <td className={demandBulkValidating ? 'checking' : row.error ? 'invalid' : 'valid'}>{demandBulkValidating ? 'Validating...' : row.errors?.length ? <div className="bulk-validation-list">{row.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : row.error ? row.error : row.action === 'update' && row.changeSummary?.length ? <div className="bulk-validation-list"><span>Ready (Update)</span>{row.changeSummary.map((diff, diffIdx) => <span key={diffIdx}>{diff}</span>)}</div> : 'Ready'}</td>}</tr> })}</tbody></table></div>{demandBulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>{demandBulkProgressLabel}</strong><span>{demandBulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${demandBulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={closeDemandBulkUpload} disabled={demandBulkWorking || demandBulkValidating}>Cancel</button>{demandBulkRows.length > 0 && <><button type="button" className="secondary" onClick={() => downloadDemandBulkResult()} disabled={demandBulkWorking || demandBulkValidating}>Download results</button>{demandShowReupload && <><button type="button" className={demandShowVerifyRetry ? 'secondary' : 'primary'} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden onChange={event => { void parseDemandBulkFile(event.target.files?.[0]); event.target.value = '' }} /></>}{demandShowVerifyRetry ? <button type="button" className="primary" onClick={() => void verifyAndRetryDemandBulk()} disabled={demandBulkWorking || demandBulkValidating}>Verify &amp; Retry ({demandVerifyRetryCount})</button> : (!demandShowReupload && (!demandHasResults || demandBulkWorking || demandBulkValidating)) && <button type="button" className="primary" onClick={() => void submitDemandBulk()} disabled={demandBulkWorking || demandBulkValidating || demandValidCount === 0}>{demandPrimaryLabel}</button>}</>}</div></div></div>
+      return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent
     })()}
     {workItemTarget && <WorkItemAssignmentModal title={`Work Items: ${workItemTarget.name}`} options={budgetSummaries[workItemTarget.id]?.availableWorkItems || budgetSummaries[workItemTarget.id]?.workItems || []} selected={workItemSelection} search={workItemSearch} onSearch={setWorkItemSearch} onToggle={code => setWorkItemSelection(current => current.includes(code) ? current.filter(value => value !== code) : [...current, code])} onToggleAll={codes => setWorkItemSelection(codes)} onCancel={() => { if (!savingWorkItemAssignment) setWorkItemTarget(null) }} onApply={applyWorkItemSelection} saving={savingWorkItemAssignment} />}
     {copyOpen && <WorkPackageCopyModal form={copyForm} options={copyOptions} submitting={copying} projectStartDate={projectStartDate} projectEndDate={projectEndDate} onFormChange={(key, value) => setCopyForm(current => ({ ...current, [key]: value }))} onOptionChange={(key, value) => setCopyOptions(current => ({ ...current, [key]: value }))} onClose={() => setCopyOpen(false)} onSubmit={() => void copySelectedWorkPackage()} />}
@@ -3097,6 +3948,20 @@ function WorkItemAssignmentModal({ title, options, selected, search, onSearch, o
   return <div className="column-modal-backdrop work-item-assignment-backdrop" role="presentation" onMouseDown={onCancel}><div className="column-modal work-item-assignment-modal" role="dialog" aria-modal="true" aria-labelledby="work-item-assignment-title" onMouseDown={event => event.stopPropagation()}><div className="column-modal-header"><h2 id="work-item-assignment-title">{title}</h2></div><div className="work-item-assignment-search"><input autoFocus value={search} onChange={event => onSearch(event.target.value)} placeholder="Search work items..." disabled={saving} /></div><div className="work-item-assignment-count">Items Selected: {selected.length}</div><div className="work-item-assignment-table-wrap"><table className="work-item-assignment-table"><thead><tr><th aria-label="Select all"><input type="checkbox" checked={allVisibleSelected} onChange={toggleVisible} aria-label="Select all visible work items" disabled={saving} /></th><th>Work Item</th><th>Work Item Name</th></tr></thead><tbody>{filteredOptions.map(item => <tr key={item.workItem} className={selected.includes(item.workItem) ? 'selected' : ''}><td><input type="checkbox" checked={selected.includes(item.workItem)} onChange={() => onToggle(item.workItem)} aria-label={`Assign ${item.workItem}`} disabled={saving} /></td><td>{item.workItem}</td><td>{item.workItemName || '-'}</td></tr>)}{!filteredOptions.length && <tr><td colSpan={3} className="work-item-assignment-empty">No work items found</td></tr>}</tbody></table></div><div className="column-modal-actions"><button className="primary" type="button" onClick={onApply} disabled={saving}>{saving ? 'Saving...' : 'OK'}</button><button className="text-button" type="button" onClick={onCancel} disabled={saving}>Cancel</button></div></div></div>
 }
 
+function BulkCloudUploadIcon() {
+  return <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M7.6 17.8H6.6A4.2 4.2 0 0 1 6.3 9.45A5.5 5.5 0 0 1 17.1 10.2A3.85 3.85 0 0 1 17.2 17.8H16.4" />
+    <path d="M12 20.4V11.8" />
+    <path d="M9 14.6L12 11.6L15 14.6" />
+  </svg>
+}
+function BulkDownloadIcon() {
+  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
+  </svg>
+}
 function Field({ label, value, onChange, type = 'text', required, min, max }: { label: string; value: string; onChange: (value: string) => void; type?: string; required?: boolean; min?: string; max?: string }) { return <div className="field"><label>{label} {required && <span className="required">*</span>}</label><input type={type} value={value} min={min || undefined} max={max || undefined} required={required} onChange={event => onChange(event.target.value)} /></div> }
 function useProjectBilling(projectId: string, trackDeletedItems = false) {
   const [data, setData] = useState<ProjectBillingResponse | null>(null)
@@ -3252,6 +4117,9 @@ function updateBillingWorkPackageAssignments(
 }
 
 type BillingBulkItemGroup = {
+  action?: 'create' | 'update'
+  existingContractId?: string
+  existingWorkPackageIds?: string[]
   excelItemNumber: string
   sapItemNumber: string
   contractTypeLabel: string
@@ -3262,7 +4130,7 @@ type BillingBulkItemGroup = {
   amountToBill: string
   error: string
   errors?: string[]
-  status?: 'Success' | 'Failed' | 'Unknown'
+  status?: 'Success' | 'Failed' | 'Unknown' | 'Not attempted'
   reason?: string
 }
 
@@ -3328,6 +4196,7 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
   const [billingBulkWorking, setBillingBulkWorking] = useState(false)
   const [billingBulkValidating, setBillingBulkValidating] = useState(false)
   const [billingBulkProgress, setBillingBulkProgress] = useState(0)
+  const [billingBulkProgressLabel, setBillingBulkProgressLabel] = useState('Posting billing items to SAP')
   const [billingBulkFeedback, setBillingBulkFeedback] = useState('')
   const [downloadingBillingTemplate, setDownloadingBillingTemplate] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -3692,10 +4561,35 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
         }
       })
       billingTemplateWpsRef.current = templateWps
+      const normalizeTemplateContractType = (rawType: string): BillingTemplateExistingRow['contractType'] => {
+        const lower = String(rawType || '').trim().toLowerCase()
+        if (lower.includes('usage')) return 'Usage based'
+        if (lower.includes('period')) return 'Periodic Service'
+        if (lower.includes('fixed')) return 'Fixed'
+        return 'T&M'
+      }
+      const existingRows: BillingTemplateExistingRow[] = liveContracts
+        .filter(contract => contract.id && !contract.id.startsWith('new-'))
+        .flatMap(contract => {
+          const contractType = normalizeTemplateContractType(contract.contractType)
+          return (contract.workPackages || [])
+            .filter(wp => wp.id.trim())
+            .map(wp => {
+              const liveWp = liveWpSource.find(item => item.id.trim().toUpperCase() === wp.id.trim().toUpperCase())
+              const rev = liveSummaries[wp.id]?.plannedRevenue
+              return {
+                sapItemNumber: contract.id,
+                contractType,
+                workPackageLabel: formatBillingWorkPackageLabel({ id: wp.id, name: wp.name || liveWp?.name || '' }),
+                plannedRevenue: typeof rev === 'number' && Number.isFinite(rev) ? rev : null,
+              }
+            })
+        })
       const bytes = buildBillingTemplateWorkbook({
         projectId,
         projectCurrency: effectiveCurrency,
         workPackages: templateWps,
+        existingRows,
       })
       const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
       const url = URL.createObjectURL(blob)
@@ -3919,10 +4813,21 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
           wpByNameList.set(lowerName, list)
         }
       }
+      const normBillingItemNo = (v: string) => String(v || '').trim().replace(/^0+/, '') || ''
       const alreadyAssignedInSap = new Map<string, string>()
+      const sapContractByWpId = new Map<string, BillingContract>()
+      const sapContractByItemNo = new Map<string, BillingContract>()
       for (const contract of liveContracts) {
+        if (contract.id && !contract.id.startsWith('new-')) {
+          const itemKey = normBillingItemNo(contract.id)
+          if (itemKey) sapContractByItemNo.set(itemKey, contract)
+        }
         for (const wp of contract.workPackages) {
-          if (wp.id.trim()) alreadyAssignedInSap.set(wp.id.trim().toUpperCase(), contract.id)
+          if (wp.id.trim()) {
+            const key = wp.id.trim().toUpperCase()
+            alreadyAssignedInSap.set(key, contract.id)
+            sapContractByWpId.set(key, contract)
+          }
         }
       }
 
@@ -3971,9 +4876,34 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
 
       const preservedRows: BillingResultExportRow[] = []
       const dataRows: Array<{ row: Array<string | number | Date>; sourceRow: number; statusError?: string }> = []
+      const consumedExistingWpIds = new Set<string>()
+      let skippedExistingBillingItems = 0
       for (const entry of allNonEmptyRows) {
         const rowStatus = statusCol >= 0 ? String(entry.row[statusCol] ?? '').trim() : ''
         const statusLower = rowStatus.toLowerCase()
+        if (statusCol < 0) {
+          const rawItemText = String(entry.row[itemCol] ?? '').trim()
+          const rawTypeText = String(entry.row[typeCol] ?? '').trim()
+          const rawWpText = String(entry.row[wpCol] ?? '').trim()
+          const resolvedExisting = resolveWorkPackage(rawWpText)
+          if (resolvedExisting.wp) {
+            const wpKey = resolvedExisting.wp.id.trim().toUpperCase()
+            const sapContract = sapContractByWpId.get(wpKey)
+            const parsedType = parseBillingContractTypeInput(rawTypeText)
+            const sapBillingType = sapContract ? billingTypeFor(sapContract.contractType) : ''
+            if (
+              sapContract &&
+              !consumedExistingWpIds.has(wpKey) &&
+              rawItemText === sapContract.id.trim() &&
+              parsedType?.billingType &&
+              parsedType.billingType === sapBillingType
+            ) {
+              consumedExistingWpIds.add(wpKey)
+              skippedExistingBillingItems += 1
+              continue
+            }
+          }
+        }
         if (statusCol >= 0 && statusLower === 'success') {
           const rawWpText = String(entry.row[wpCol] ?? '').trim()
           const resolvedForSuccess = resolveWorkPackage(rawWpText)
@@ -4013,6 +4943,9 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
         if (preservedRows.length > 0) {
           throw new Error('All rows in this result workbook already succeeded in SAP. Nothing left to upload.')
         }
+        if (skippedExistingBillingItems > 0) {
+          throw new Error('No new billing item rows were added below the existing SAP Billing Items. Add at least one new row in the template before uploading.')
+        }
         throw new Error('No pending billing rows were found in the "Upload Data" sheet.')
       }
 
@@ -4020,6 +4953,17 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
       for (const { row } of dataRows) {
         const resolved = resolveWorkPackage(String(row[wpCol] ?? '').trim())
         if (resolved.wp?.id) matchedWpsForLiveRevenue.set(resolved.wp.id, resolved.wp)
+        const rawItemNo = String(row[itemCol] ?? '').trim()
+        const matchedContract = /^[1-9]\d*$/.test(rawItemNo) ? sapContractByItemNo.get(normBillingItemNo(rawItemNo)) : undefined
+        if (matchedContract) {
+          for (const existingWp of matchedContract.workPackages) {
+            const existingId = existingWp.id.trim()
+            if (existingId && !matchedWpsForLiveRevenue.has(existingId)) {
+              const liveChoice = wpById.get(existingId.toUpperCase())
+              matchedWpsForLiveRevenue.set(existingId, liveChoice || { id: existingId, name: existingWp.name || '' })
+            }
+          }
+        }
       }
       const liveSummaries = matchedWpsForLiveRevenue.size
         ? await fetchLiveBillingWorkPackageSummaries([...matchedWpsForLiveRevenue.values()], effectiveCurrency)
@@ -4047,6 +4991,8 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
 
       const existingMaxItem = Math.max(0, ...liveContracts.filter(item => !item.id.startsWith('new-')).map(item => Number(item.id) || 0))
       const groupsByKey = new Map<string, {
+        action: 'create' | 'update'
+        existingContract?: BillingContract
         excelItemNumber: string
         contractTypeLabel: string
         sapItemText: string
@@ -4064,12 +5010,16 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
         const rawWp = String(row[wpCol] ?? '').trim()
 
         const validItemNumber = /^[1-9]\d*$/.test(rawItem)
-        const groupKey = validItemNumber ? rawItem : `invalid-${sourceRow}`
+        const normalizedItemNo = validItemNumber ? normBillingItemNo(rawItem) : ''
+        const matchedExistingContract = normalizedItemNo ? sapContractByItemNo.get(normalizedItemNo) : undefined
+        const groupKey = validItemNumber ? normalizedItemNo : `invalid-${sourceRow}`
         let group = groupsByKey.get(groupKey)
         const parsedType = parseBillingContractTypeInput(rawType)
 
         if (!group) {
           group = {
+            action: matchedExistingContract ? 'update' : 'create',
+            existingContract: matchedExistingContract,
             excelItemNumber: rawItem || `Row ${sourceRow}`,
             contractTypeLabel: parsedType?.label || rawType || '—',
             sapItemText: parsedType?.sapText || rawType || '',
@@ -4101,6 +5051,8 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
           addGroupError('* Contract Type required')
         } else if (!parsedType) {
           addGroupError('Invalid Contract Type')
+        } else if (matchedExistingContract && billingTypeFor(matchedExistingContract.contractType) !== parsedType.billingType) {
+          addGroupError(`Contract Type mismatch (Item #${matchedExistingContract.id} is ${matchedExistingContract.contractType})`)
         } else if (group.billingType && group.billingType !== parsedType.billingType) {
           addGroupError('Mixed Contract Types')
         } else if (!group.billingType) {
@@ -4159,12 +5111,41 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
       const parsedGroups: BillingBulkItemGroup[] = [...groupsByKey.values()].map(group => {
         const roundedPlannedRev = Math.round(group.plannedRevenueSum * 100) / 100
         const roundedSum = Math.round(group.amountSum * 100) / 100
-        if (group.billingType && roundedSum <= 0 && !group.errors.includes('Revenue must >0')) {
+        if (group.action === 'create' && group.billingType && roundedSum <= 0 && !group.errors.includes('Revenue must >0')) {
           group.errors.push('Revenue must >0')
         }
         const errorText = group.errors.join('\n')
-        const sapItemNumber = errorText ? '' : String(nextSapItem++)
+        const sapItemNumber = group.action === 'update' && group.existingContract
+          ? group.existingContract.id
+          : (errorText ? '' : String(nextSapItem++))
+        let computedAmountToBill = String(roundedSum)
+        if (group.action === 'update' && group.existingContract) {
+          let existingRevSum = 0
+          let allExistingRevsKnown = group.existingContract.workPackages.length > 0
+          for (const existingWp of group.existingContract.workPackages) {
+            const existingId = existingWp.id.trim()
+            const liveRev = liveSummaries[existingId]?.plannedRevenue
+            const cachedBudget = budgetSummaries[existingId]
+            const fallbackRev = cachedBudget && !cachedBudget.revenueUnavailable && Number.isFinite(cachedBudget.revenue)
+              ? cachedBudget.revenue
+              : undefined
+            const resolvedExistingRev = typeof liveRev === 'number' && Number.isFinite(liveRev) ? liveRev : fallbackRev
+            if (resolvedExistingRev === undefined) {
+              allExistingRevsKnown = false
+              break
+            }
+            existingRevSum += resolvedExistingRev
+          }
+          const existingBaseAmount = allExistingRevsKnown
+            ? existingRevSum
+            : (Number(group.existingContract.amountToBill) || Number(group.existingContract.plannedRevenue) || 0)
+          const totalUpdatedAmount = Math.round(Math.max(0, existingBaseAmount + roundedSum) * 100) / 100
+          computedAmountToBill = String(totalUpdatedAmount)
+        }
         return {
+          action: group.action,
+          existingContractId: group.existingContract?.id,
+          existingWorkPackageIds: group.existingContract?.workPackages.map(wp => wp.id).filter(Boolean),
           excelItemNumber: group.excelItemNumber,
           sapItemNumber,
           contractTypeLabel: group.contractTypeLabel,
@@ -4172,7 +5153,7 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
           billingType: group.billingType,
           workPackages: group.workPackages,
           plannedRevenue: String(roundedPlannedRev),
-          amountToBill: String(roundedSum),
+          amountToBill: computedAmountToBill,
           error: errorText,
           errors: group.errors.length ? group.errors : undefined,
         }
@@ -4187,115 +5168,161 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
       setBillingBulkValidating(false)
     }
   }
-  const submitBillingBulk = async () => {
-    if (billingBulkWorking || billingBulkValidating || !billingBulkGroups.length) return
-    const isRetry = billingBulkGroups.some(group => group.status)
-    const targetIndices = billingBulkGroups
-      .map((group, index) => ({ group, index }))
-      .filter(({ group }) => !group.error && (!isRetry || group.status === 'Failed'))
-      .map(({ index }) => index)
+  const executeBillingBulkGroups = async (
+    initialGroups: BillingBulkItemGroup[],
+    targetIndices: number[],
+    progressLabel = 'Posting billing items to SAP',
+    keepWorkingOpen = false,
+  ) => {
     if (!targetIndices.length) return
-
+    setBillingBulkProgressLabel(progressLabel)
     setBillingBulkWorking(true)
     setBillingBulkFeedback('')
-    setBillingBulkProgress(10)
+    setBillingBulkProgress(keepWorkingOpen ? 25 : 10)
     const targetSet = new Set(targetIndices)
-    const nextGroups = billingBulkGroups.map((group, index) => {
+    const nextGroups = initialGroups.map((group, index) => {
       if (targetSet.has(index)) return { ...group, status: undefined, reason: '' }
-      if (group.error) return { ...group, status: 'Failed' as const, reason: group.error }
+      if (group.error && !group.status) return { ...group, status: 'Failed' as const, reason: group.error }
       return { ...group }
     })
 
     try {
-      const todayIso = new Date().toISOString().slice(0, 10)
-      const batchItems: CreateBillingItemsBatchItem[] = targetIndices.map(index => {
-        const group = nextGroups[index]
-        const workPackageIds = [...new Set(group.workPackages.map(wp => wp.id).filter(Boolean))]
-        return {
-          billingType: group.billingType as BillingType,
-          workPackageId: workPackageIds[0] || '',
-          workPackageIds,
-          expectedNetAmount: group.amountToBill || '0',
-          transactionCurrency: projectCurrency || 'INR',
-          salesOrderItem: group.sapItemNumber,
-          underlyingPurchaseOrderItem: '',
-          salesOrderItemText: group.sapItemText || group.contractTypeLabel,
-        }
-      })
+      const updateIndices = targetIndices.filter(index => nextGroups[index].action === 'update' && Boolean(nextGroups[index].existingContractId))
+      const createIndices = targetIndices.filter(index => !(nextGroups[index].action === 'update' && Boolean(nextGroups[index].existingContractId)))
+      let completedCount = 0
 
-      let usedFallback = false
-      try {
-        const response = await projectService.createBillingItemsBatch({
-          projectId,
-          transactionCurrency: projectCurrency || 'INR',
-          customerPurchaseOrderDate: todayIso,
-          ...(customerReference.trim() ? { customerReference: customerReference.trim() } : {}),
-          ...(customerReferenceDate ? { customerReferenceDate } : {}),
-          items: batchItems,
-        })
-        targetIndices.forEach((groupIndex, resultIdx) => {
-          const outcome = response.results?.[resultIdx]
-          if (outcome?.salesOrderItem) nextGroups[groupIndex].sapItemNumber = outcome.salesOrderItem
-          if (outcome?.status === 'success') {
-            nextGroups[groupIndex].status = 'Success'
-            nextGroups[groupIndex].reason = ''
-          } else if (outcome?.status === 'unknown') {
-            nextGroups[groupIndex].status = 'Unknown'
-            nextGroups[groupIndex].reason = outcome.reason || 'Verify in SAP before retrying.'
-          } else {
-            nextGroups[groupIndex].status = 'Failed'
-            nextGroups[groupIndex].reason = outcome?.reason || 'SAP rejected this billing item.'
-          }
-        })
-        setBillingBulkProgress(100)
-      } catch (batchError) {
-        if (batchError instanceof ApiError && batchError.status === 404) {
-          usedFallback = true
-        } else {
-          throw batchError
+      // Step 1: Add Work Package(s) to existing SAP Billing Items via saveBilling
+      for (const groupIndex of updateIndices) {
+        const group = nextGroups[groupIndex]
+        const targetItemId = group.existingContractId!
+        const newWpIds = group.workPackages.map(wp => wp.id).filter(Boolean)
+        const mergedWorkPackageIds = [...new Set([...(group.existingWorkPackageIds || []), ...newWpIds])]
+        const normalizedUpdatedAmount = group.amountToBill !== undefined && /^\d{1,13}(?:\.\d{1,3})?$/.test(String(group.amountToBill).trim())
+          ? String(group.amountToBill).trim()
+          : undefined
+        try {
+          await projectService.saveBilling({
+            projectId,
+            items: [{
+              salesOrderItem: targetItemId,
+              workPackageIds: mergedWorkPackageIds,
+              ...(normalizedUpdatedAmount !== undefined ? { amountToBill: normalizedUpdatedAmount } : {}),
+            }],
+          })
+          nextGroups[groupIndex].sapItemNumber = targetItemId
+          nextGroups[groupIndex].status = 'Success'
+          nextGroups[groupIndex].reason = `Added to existing Billing Item #${targetItemId}`
+        } catch (updateError) {
+          const isUnknown = !(updateError instanceof ApiError) || updateError.status >= 500
+          const msg = updateError instanceof ApiError ? updateError.message : updateError instanceof Error ? updateError.message : 'SAP did not confirm the billing item update. Click Verify & Retry to check live SAP safely.'
+          nextGroups[groupIndex].status = isUnknown ? 'Unknown' : 'Failed'
+          nextGroups[groupIndex].reason = msg
         }
+        completedCount += 1
+        setBillingBulkGroups([...nextGroups])
+        setBillingBulkProgress(Math.round((completedCount / targetIndices.length) * 100))
       }
 
-      if (usedFallback) {
-        // Seamless fallback if the deployed backend does not yet expose POST /api/billing-plans/batch.
-        let activeSalesOrderId = data?.salesOrder || ''
-        if (!activeSalesOrderId) {
-          activeSalesOrderId = (await projectService.getBilling(projectId)).salesOrder || ''
-        }
-        let processed = 0
-        for (let idx = 0; idx < targetIndices.length; idx += 1) {
-          const groupIndex = targetIndices[idx]
-          const item = batchItems[idx]
-          try {
-            await projectService.createBillingPlan({
-              projectId,
-              salesOrderId: activeSalesOrderId || undefined,
-              createSalesOrderItem: true,
-              billingType: item.billingType,
-              workPackageId: item.workPackageId,
-              workPackageIds: item.workPackageIds,
-              ...(!activeSalesOrderId && customerReference.trim() ? { customerReference: customerReference.trim() } : {}),
-              ...(!activeSalesOrderId && customerReferenceDate ? { customerReferenceDate } : {}),
-              customerPurchaseOrderDate: todayIso,
-              expectedNetAmount: item.expectedNetAmount,
-              transactionCurrency: item.transactionCurrency || projectCurrency || 'INR',
-              salesOrderItem: item.salesOrderItem || nextGroups[groupIndex].sapItemNumber,
-              underlyingPurchaseOrderItem: '',
-              salesOrderItemText: item.salesOrderItemText || '',
-              billingPlanItems: [],
-            })
-            nextGroups[groupIndex].status = 'Success'
-            nextGroups[groupIndex].reason = ''
-            if (!activeSalesOrderId && idx < targetIndices.length - 1) {
-              activeSalesOrderId = (await projectService.getBilling(projectId)).salesOrder || ''
-            }
-          } catch (itemError) {
-            nextGroups[groupIndex].status = 'Failed'
-            nextGroups[groupIndex].reason = itemError instanceof Error ? itemError.message : 'SAP rejected this billing item.'
+      // Step 2: Create brand-new SAP Billing Items in batch
+      if (createIndices.length) {
+        const todayIso = new Date().toISOString().slice(0, 10)
+        const batchItems: CreateBillingItemsBatchItem[] = createIndices.map(index => {
+          const group = nextGroups[index]
+          const workPackageIds = [...new Set(group.workPackages.map(wp => wp.id).filter(Boolean))]
+          return {
+            billingType: group.billingType as BillingType,
+            workPackageId: workPackageIds[0] || '',
+            workPackageIds,
+            expectedNetAmount: group.amountToBill || '0',
+            transactionCurrency: projectCurrency || 'INR',
+            salesOrderItem: group.sapItemNumber,
+            underlyingPurchaseOrderItem: '',
+            salesOrderItemText: group.sapItemText || group.contractTypeLabel,
           }
-          processed += 1
-          setBillingBulkGroups([...nextGroups])
-          setBillingBulkProgress(Math.round((processed / targetIndices.length) * 100))
+        })
+
+        let usedFallback = false
+        try {
+          const response = await projectService.createBillingItemsBatch({
+            projectId,
+            transactionCurrency: projectCurrency || 'INR',
+            customerPurchaseOrderDate: todayIso,
+            ...(customerReference.trim() ? { customerReference: customerReference.trim() } : {}),
+            ...(customerReferenceDate ? { customerReferenceDate } : {}),
+            items: batchItems,
+          })
+          createIndices.forEach((groupIndex, resultIdx) => {
+            const outcome = response.results?.[resultIdx]
+            if (outcome?.salesOrderItem) nextGroups[groupIndex].sapItemNumber = outcome.salesOrderItem
+            if (outcome?.status === 'success') {
+              nextGroups[groupIndex].status = 'Success'
+              nextGroups[groupIndex].reason = ''
+            } else if (outcome?.status === 'unknown') {
+              nextGroups[groupIndex].status = 'Unknown'
+              nextGroups[groupIndex].reason = outcome.reason || 'Click Verify & Retry to check live SAP safely.'
+            } else {
+              nextGroups[groupIndex].status = 'Failed'
+              nextGroups[groupIndex].reason = outcome?.reason || 'SAP rejected this billing item.'
+            }
+          })
+          setBillingBulkProgress(100)
+        } catch (batchError) {
+          if (batchError instanceof ApiError && batchError.status === 404) {
+            usedFallback = true
+          } else {
+            const msg = batchError instanceof ApiError ? batchError.message : batchError instanceof Error ? batchError.message : 'SAP billing batch timed out. Click Verify & Retry to check live SAP safely.'
+            createIndices.forEach(groupIndex => {
+              nextGroups[groupIndex].status = 'Unknown'
+              nextGroups[groupIndex].reason = msg
+            })
+            setBillingBulkGroups([...nextGroups])
+            setBillingBulkProgress(100)
+            setBillingBulkFeedback(msg)
+            downloadBillingBulkResult(nextGroups)
+            return
+          }
+        }
+
+        if (usedFallback) {
+          // Seamless fallback if the deployed backend does not yet expose POST /api/billing-plans/batch.
+          let activeSalesOrderId = data?.salesOrder || ''
+          if (!activeSalesOrderId) {
+            activeSalesOrderId = (await projectService.getBilling(projectId)).salesOrder || ''
+          }
+          for (let idx = 0; idx < createIndices.length; idx += 1) {
+            const groupIndex = createIndices[idx]
+            const item = batchItems[idx]
+            try {
+              await projectService.createBillingPlan({
+                projectId,
+                salesOrderId: activeSalesOrderId || undefined,
+                createSalesOrderItem: true,
+                billingType: item.billingType,
+                workPackageId: item.workPackageId,
+                workPackageIds: item.workPackageIds,
+                ...(!activeSalesOrderId && customerReference.trim() ? { customerReference: customerReference.trim() } : {}),
+                ...(!activeSalesOrderId && customerReferenceDate ? { customerReferenceDate } : {}),
+                customerPurchaseOrderDate: todayIso,
+                expectedNetAmount: item.expectedNetAmount,
+                transactionCurrency: item.transactionCurrency || projectCurrency || 'INR',
+                salesOrderItem: item.salesOrderItem || nextGroups[groupIndex].sapItemNumber,
+                underlyingPurchaseOrderItem: '',
+                salesOrderItemText: item.salesOrderItemText || '',
+                billingPlanItems: [],
+              })
+              nextGroups[groupIndex].status = 'Success'
+              nextGroups[groupIndex].reason = ''
+              if (!activeSalesOrderId && idx < createIndices.length - 1) {
+                activeSalesOrderId = (await projectService.getBilling(projectId)).salesOrder || ''
+              }
+            } catch (itemError) {
+              nextGroups[groupIndex].status = 'Failed'
+              nextGroups[groupIndex].reason = itemError instanceof Error ? itemError.message : 'SAP rejected this billing item.'
+            }
+            completedCount += 1
+            setBillingBulkGroups([...nextGroups])
+            setBillingBulkProgress(Math.round((completedCount / targetIndices.length) * 100))
+          }
         }
       }
 
@@ -4323,6 +5350,123 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
       setBillingBulkFeedback(reason instanceof ApiError ? reason.message : reason instanceof Error ? reason.message : 'Unable to upload billing items to SAP.')
     } finally {
       setBillingBulkWorking(false)
+    }
+  }
+  const submitBillingBulk = async () => {
+    if (billingBulkWorking || billingBulkValidating || !billingBulkGroups.length) return
+    const isRetry = billingBulkGroups.some(group => group.status)
+    const targetIndices = billingBulkGroups
+      .map((group, index) => ({ group, index }))
+      .filter(({ group }) => !group.error && (!isRetry || group.status === 'Failed' || group.status === 'Not attempted'))
+      .map(({ index }) => index)
+    if (!targetIndices.length) return
+    await executeBillingBulkGroups(billingBulkGroups, targetIndices, 'Posting billing items to SAP')
+  }
+  const isBillingVerifyInSapGroup = (group: BillingBulkItemGroup) =>
+    group.error === 'Verify in SAP'
+    || (Boolean(group.errors?.includes('Verify in SAP')) && (group.errors || []).every(err => err === 'Verify in SAP' || err === 'Already assigned'))
+  const verifyAndRetryBillingBulk = async () => {
+    if (billingBulkWorking || billingBulkValidating || !billingBulkGroups.length) return
+    const candidateIndices = billingBulkGroups
+      .map((group, index) => ((!group.error && (group.status === 'Unknown' || group.status === 'Not attempted')) || isBillingVerifyInSapGroup(group) ? index : -1))
+      .filter(index => index >= 0)
+    if (!candidateIndices.length) return
+
+    setBillingBulkProgressLabel('Verifying timed-out billing items against live SAP...')
+    setBillingBulkWorking(true)
+    setBillingBulkFeedback('')
+    setBillingBulkProgress(10)
+
+    try {
+      const refreshed = await projectService.getBilling(projectId)
+      window.dispatchEvent(new CustomEvent('project-billing-refreshed', { detail: { projectId, billing: refreshed } }))
+      const saved = refreshed.contracts.map(contract => ({
+        ...contract,
+        currency: projectCurrency,
+        dueDates: contract.dueDates.map(item => ({ ...item, currency: projectCurrency })),
+      }))
+      setRows(saved)
+      setSavedRows(saved)
+      setCustomerReference(refreshed.customerReference || '')
+      setCustomerReferenceDate(dateInputValue(refreshed.customerReferenceDate || ''))
+
+      const normItemNo = (v: string) => String(v || '').trim().replace(/^0+/, '') || '0'
+      const wpSignature = (ids: string[]) => [...new Set(ids.map(id => id.trim().toUpperCase()).filter(Boolean))].sort().join('|')
+      const consumedContractIds = new Set<string>()
+      const reconciledGroups = billingBulkGroups.map(group => ({ ...group }))
+      const stillPendingIndices: number[] = []
+      let verifiedAlreadySaved = 0
+
+      for (const idx of candidateIndices) {
+        const group = reconciledGroups[idx]
+        if (isBillingVerifyInSapGroup(group)) {
+          group.error = ''
+          group.errors = undefined
+        }
+        if (group.action === 'update' && group.existingContractId) {
+          const targetContract = saved.find(contract => normItemNo(contract.id) === normItemNo(group.existingContractId!))
+          const liveWpSet = new Set((targetContract?.workPackages || []).map(wp => wp.id.trim().toUpperCase()).filter(Boolean))
+          const newWpIds = group.workPackages.map(wp => wp.id.trim().toUpperCase()).filter(Boolean)
+          const amountMatches = !group.amountToBill
+            || Math.abs((Number(targetContract?.amountToBill) || 0) - (Number(group.amountToBill) || 0)) < 0.01
+          if (targetContract && newWpIds.length > 0 && newWpIds.every(wpId => liveWpSet.has(wpId)) && amountMatches) {
+            group.status = 'Success'
+            group.sapItemNumber = targetContract.id
+            group.reason = `Verified in SAP (already added to Billing Item #${targetContract.id})`
+            verifiedAlreadySaved += 1
+          } else {
+            if (targetContract) {
+              group.existingWorkPackageIds = targetContract.workPackages.map(wp => wp.id).filter(Boolean)
+            }
+            stillPendingIndices.push(idx)
+          }
+          continue
+        }
+        const targetWpSig = wpSignature(group.workPackages.map(wp => wp.id))
+        const targetItemNorm = group.sapItemNumber ? normItemNo(group.sapItemNumber) : ''
+        const matched = saved.find(contract => {
+          if (consumedContractIds.has(contract.id)) return false
+          const contractWpSig = wpSignature(contract.workPackages.map(wp => wp.id))
+          if (targetWpSig && contractWpSig && contractWpSig === targetWpSig) return true
+          if (targetItemNorm && normItemNo(contract.id) === targetItemNorm) {
+            const cType = parseBillingContractTypeInput(contract.contractType)?.billingType
+            return !cType || !group.billingType || cType === group.billingType
+          }
+          return false
+        })
+        if (matched) {
+          consumedContractIds.add(matched.id)
+          group.status = 'Success'
+          group.sapItemNumber = matched.id || group.sapItemNumber
+          group.reason = 'Verified in SAP (already created)'
+          verifiedAlreadySaved += 1
+        } else {
+          stillPendingIndices.push(idx)
+        }
+      }
+
+      setBillingBulkGroups([...reconciledGroups])
+
+      if (!stillPendingIndices.length) {
+        billingCreatedInSession.current = true
+        setBillingBulkProgress(100)
+        downloadBillingBulkResult(reconciledGroups, saved)
+        setBillingBulkWorking(false)
+        setBillingBulkFeedback(`All ${verifiedAlreadySaved} timed-out billing item${verifiedAlreadySaved === 1 ? '' : 's'} were already created in SAP. No duplicate upload was needed.`)
+        return
+      }
+
+      await executeBillingBulkGroups(
+        reconciledGroups,
+        stillPendingIndices,
+        verifiedAlreadySaved > 0
+          ? `Verified ${verifiedAlreadySaved} in SAP · Retrying ${stillPendingIndices.length} pending billing item${stillPendingIndices.length === 1 ? '' : 's'}`
+          : `Retrying ${stillPendingIndices.length} pending billing item${stillPendingIndices.length === 1 ? '' : 's'} in SAP`,
+        true,
+      )
+    } catch (reason) {
+      setBillingBulkWorking(false)
+      setBillingBulkFeedback(reason instanceof ApiError ? reason.message : reason instanceof Error ? reason.message : 'Unable to verify existing billing items in SAP right now.')
     }
   }
   const openBillingItem = (contract: BillingContract, index: number) => {
@@ -4421,8 +5565,27 @@ function Billing({ workPackages, createdWorkPackages, projectId, projectName, pr
       const billingHasResults = billingBulkGroups.some(group => group.status)
       const billingValidCount = billingBulkGroups.filter(group => !group.error).length
       const billingInvalidCount = billingBulkGroups.length - billingValidCount
-      const billingCanRetry = billingHasResults && billingBulkGroups.some(group => !group.error && group.status === 'Failed')
-      return <div className="work-package-modal-backdrop" role="presentation" onMouseDown={closeBillingBulkUpload}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${billingBulkGroups.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="billing-bulk-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Billing items</p><h2 id="billing-bulk-title">Billing Item Bulk Upload</h2></div><button type="button" className="text-button" onClick={closeBillingBulkUpload} disabled={billingBulkWorking || billingBulkValidating}>Close</button></div>{!billingStageAllowed && <p className="billing-action-feedback" role="alert">Project stage is {effectiveBillingStage}. Move project to Contract Preparation (P002) or In Execution (P003) before creating billing items in SAP.</p>}{!billingBulkGroups.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop"><span aria-hidden="true">⇧</span><strong>Upload billing Excel file</strong><small>Choose a completed billing template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={billingBulkWorking || billingBulkValidating} onChange={event => { void parseBillingBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="secondary bulk-sample-download" href="#download-billing-template" onClick={event => { event.preventDefault(); void downloadBillingSampleTemplate() }}>{downloadingBillingTemplate ? 'Preparing template...' : '↓ Download sample Excel template'}</a></div>}{billingBulkFeedback && <p className="billing-action-feedback" role="alert">{billingBulkFeedback}</p>}{billingBulkGroups.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{billingHasResults ? 'Results' : 'Preview'} ({billingBulkGroups.length} billing item{billingBulkGroups.length === 1 ? '' : 's'})</strong><span className="demand-bulk-type-counts">T&amp;M: {billingBulkGroups.filter(g => g.billingType === 'timeAndMaterials').length} · Fixed: {billingBulkGroups.filter(g => g.billingType === 'fixed').length} · Periodic: {billingBulkGroups.filter(g => g.billingType === 'periodic').length} · Usage: {billingBulkGroups.filter(g => g.billingType === 'usageBased').length}{!billingBulkValidating && !billingHasResults && billingInvalidCount > 0 ? ` · Ready: ${billingValidCount} · Errors: ${billingInvalidCount}` : ''}{billingSkippedSuccess > 0 ? ` · Success skipped: ${billingSkippedSuccess}` : ''}</span></div>{(billingBulkValidating || billingHasResults) && <span>{billingBulkValidating ? 'Validating rows against live SAP project data...' : `${billingBulkGroups.filter(g => g.status === 'Success').length} succeeded · ${billingBulkGroups.filter(g => g.status === 'Failed').length} failed · ${billingBulkGroups.filter(g => g.status === 'Unknown').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Excel Item</th><th>SAP Item #</th><th>Contract Type</th><th>Assigned Work Packages</th><th>Planned Revenue</th><th>Amount to Be Billed</th>{billingHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{billingBulkGroups.map((group, index) => <tr key={`${group.excelItemNumber}-${index}`}><td>{group.excelItemNumber}</td><td>{group.sapItemNumber || '—'}</td><td>{group.contractTypeLabel}</td><td>{group.workPackages.map(wp => wp.id ? formatBillingWorkPackageLabel({ id: wp.id, name: wp.name }) : wp.raw).filter(Boolean).join(', ') || '—'}</td><td>{billingMoney(group.plannedRevenue, projectCurrency)}</td><td>{billingMoney(group.amountToBill, projectCurrency)}</td>{billingHasResults ? <><td className={`bulk-result-status ${(group.status || '').toLowerCase()}`}>{group.status || '—'}</td><td className="bulk-result-reason">{group.reason ? <div className="bulk-validation-list">{group.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : billingBulkValidating ? <td className="checking">Validating...</td> : <td className={group.error ? 'invalid' : 'valid'}>{group.errors?.length ? <div className="bulk-validation-list">{group.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : group.error || 'Ready'}</td>}</tr>)}</tbody></table></div>{billingBulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>Posting billing items to SAP</strong><span>{billingBulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${billingBulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={closeBillingBulkUpload} disabled={billingBulkWorking || billingBulkValidating}>Cancel</button>{billingBulkGroups.length > 0 && <><button type="button" className="secondary" disabled={billingBulkWorking || billingBulkValidating} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden disabled={billingBulkWorking || billingBulkValidating} onChange={event => { void parseBillingBulkFile(event.target.files?.[0]); event.target.value = '' }} /><button type="button" className="secondary" onClick={() => downloadBillingBulkResult()} disabled={billingBulkWorking || billingBulkValidating}>Download results</button><button type="button" className="primary" onClick={() => void submitBillingBulk()} disabled={billingBulkWorking || billingBulkValidating || !billingStageAllowed || (billingHasResults ? !billingCanRetry : billingValidCount === 0)}>{billingBulkWorking ? 'Posting...' : billingBulkValidating ? 'Validating...' : billingHasResults ? 'Retry failed items' : billingInvalidCount > 0 ? `Create valid items (${billingValidCount})` : 'Create billing items'}</button></>}</div></div></div>
+      const billingVerifyRetryCount = billingHasResults
+        ? billingBulkGroups.filter(group => !group.error && (group.status === 'Unknown' || group.status === 'Not attempted')).length
+        : billingBulkGroups.filter(isBillingVerifyInSapGroup).length
+      const billingShowVerifyRetry = !billingBulkWorking && !billingBulkValidating && billingVerifyRetryCount > 0 && (billingHasResults || billingValidCount === 0)
+      const billingHasFailedRows = billingHasResults
+        ? billingBulkGroups.some(group => group.status === 'Failed')
+        : billingBulkGroups.some(group => Boolean(group.error) && !isBillingVerifyInSapGroup(group))
+      const billingShowReupload = !billingBulkWorking && !billingBulkValidating && (billingHasResults ? billingHasFailedRows : (billingValidCount === 0 && billingHasFailedRows))
+      const validBillingGroups = billingBulkGroups.filter(group => !group.error)
+      const billingUpdateCount = validBillingGroups.filter(group => group.action === 'update').length
+      const billingCreateCount = validBillingGroups.filter(group => group.action !== 'update').length
+      const billingPrimaryLabel = billingBulkWorking
+        ? 'Posting...'
+        : billingBulkValidating
+          ? 'Validating...'
+          : billingUpdateCount > 0 && billingCreateCount > 0
+            ? (billingInvalidCount > 0 ? `Save & create valid (${billingValidCount})` : 'Save & create billing items')
+            : billingUpdateCount > 0
+              ? (billingInvalidCount > 0 ? `Update valid items (${billingValidCount})` : 'Update billing items')
+              : (billingInvalidCount > 0 ? `Create valid items (${billingValidCount})` : 'Create billing items')
+      return <div className="work-package-modal-backdrop" role="presentation" onMouseDown={closeBillingBulkUpload}><div className={`work-package-modal bulk-work-package-modal demand-bulk-modal${billingBulkGroups.length ? ' has-preview' : ''}`} role="dialog" aria-modal="true" aria-labelledby="billing-bulk-title" onMouseDown={event => event.stopPropagation()}><div className="work-package-modal-header"><div><p className="work-package-step">Billing items</p><h2 id="billing-bulk-title">Billing item bulk upload</h2></div></div>{!billingStageAllowed && <p className="billing-action-feedback" role="alert">Project stage is {effectiveBillingStage}. Move project to Contract Preparation (P002) or In Execution (P003) before creating billing items in SAP.</p>}{!billingBulkGroups.length && <div className="bulk-upload-toolbar"><label className="bulk-file-drop" onDragOver={event => { event.preventDefault(); event.currentTarget.classList.add('is-dragging') }} onDragLeave={event => event.currentTarget.classList.remove('is-dragging')} onDrop={event => { event.preventDefault(); event.currentTarget.classList.remove('is-dragging'); const file = event.dataTransfer.files?.[0]; if (file && !billingBulkWorking && !billingBulkValidating) void parseBillingBulkFile(file) }}><span className="bulk-file-drop-icon" aria-hidden="true"><BulkCloudUploadIcon /></span><strong>Upload Excel file</strong><small>Choose the completed template (.xlsx)</small><input type="file" accept=".xlsx,.xls" disabled={billingBulkWorking || billingBulkValidating} onChange={event => { void parseBillingBulkFile(event.target.files?.[0]); event.target.value = '' }} /></label><a className="bulk-sample-download" href="#download-billing-template" onClick={event => { event.preventDefault(); void downloadBillingSampleTemplate() }}><BulkDownloadIcon /><span>{downloadingBillingTemplate ? 'Preparing template...' : 'Download sample Excel template'}</span></a></div>}{billingBulkFeedback && <p className="billing-action-feedback" role="alert">{billingBulkFeedback}</p>}{billingBulkGroups.length > 0 && <><div className="bulk-preview-heading demand-bulk-preview-heading"><div className="demand-bulk-preview-summary"><strong>{billingHasResults ? 'Results' : 'Preview'} ({billingBulkGroups.length} billing item{billingBulkGroups.length === 1 ? '' : 's'})</strong><span className="demand-bulk-type-counts">New: {billingBulkGroups.filter(g => g.action !== 'update').length} · Update: {billingBulkGroups.filter(g => g.action === 'update').length} · T&amp;M: {billingBulkGroups.filter(g => g.billingType === 'timeAndMaterials').length} · Fixed: {billingBulkGroups.filter(g => g.billingType === 'fixed').length} · Periodic: {billingBulkGroups.filter(g => g.billingType === 'periodic').length} · Usage: {billingBulkGroups.filter(g => g.billingType === 'usageBased').length}{!billingBulkValidating && !billingHasResults && billingInvalidCount > 0 ? ` · Ready: ${billingValidCount} · Errors: ${billingInvalidCount}` : ''}{billingSkippedSuccess > 0 ? ` · Success skipped: ${billingSkippedSuccess}` : ''}</span></div>{(billingBulkValidating || billingHasResults) && <span>{billingBulkValidating ? 'Validating rows against live SAP project data...' : `${billingBulkGroups.filter(g => g.status === 'Success').length} succeeded · ${billingBulkGroups.filter(g => g.status === 'Failed').length} failed · ${billingBulkGroups.filter(g => g.status === 'Unknown' || g.status === 'Not attempted').length} need verification`}</span>}</div><div className="bulk-preview-table"><table><thead><tr><th>Action</th><th>Excel Item</th><th>SAP Item #</th><th>Contract Type</th><th>Assigned Work Packages</th><th>Planned Revenue</th><th>Amount to Be Billed</th>{billingHasResults ? <><th>Status</th><th>Reason</th></> : <th>Validation</th>}</tr></thead><tbody>{billingBulkGroups.map((group, index) => <tr key={`${group.excelItemNumber}-${index}`}><td>{group.action === 'update' ? `Add to #${group.existingContractId || group.sapItemNumber}` : 'New'}</td><td>{group.excelItemNumber}</td><td>{group.sapItemNumber || '—'}</td><td>{group.contractTypeLabel}</td><td>{group.workPackages.map(wp => wp.id ? formatBillingWorkPackageLabel({ id: wp.id, name: wp.name }) : wp.raw).filter(Boolean).join(', ') || '—'}</td><td>{billingMoney(group.plannedRevenue, projectCurrency)}</td><td>{billingMoney(group.amountToBill, projectCurrency)}</td>{billingHasResults ? <><td className={`bulk-result-status ${(group.status || '').toLowerCase()}`}>{group.status || '—'}</td><td className="bulk-result-reason">{group.reason ? <div className="bulk-validation-list">{group.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></> : billingBulkValidating ? <td className="checking">Validating...</td> : <td className={group.error ? 'invalid' : 'valid'}>{group.errors?.length ? <div className="bulk-validation-list">{group.errors.map((err, errIdx) => <span key={errIdx}>{err}</span>)}</div> : group.error || (group.action === 'update' ? `Ready (Add to #${group.existingContractId})` : 'Ready')}</td>}</tr>)}</tbody></table></div>{billingBulkWorking && <div className="bulk-progress" role="status"><div className="bulk-progress-label"><strong>{billingBulkProgressLabel}</strong><span>{billingBulkProgress}%</span></div><div className="bulk-progress-track"><span style={{ width: `${billingBulkProgress}%` }} /></div></div>}</>}<div className="form-actions"><button type="button" className="secondary" onClick={closeBillingBulkUpload} disabled={billingBulkWorking || billingBulkValidating}>Cancel</button>{billingBulkGroups.length > 0 && <><button type="button" className="secondary" onClick={() => downloadBillingBulkResult()} disabled={billingBulkWorking || billingBulkValidating}>Download results</button>{billingShowReupload && <><button type="button" className={billingShowVerifyRetry ? 'secondary' : 'primary'} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button><input type="file" accept=".xlsx,.xls" hidden onChange={event => { void parseBillingBulkFile(event.target.files?.[0]); event.target.value = '' }} /></>}{billingShowVerifyRetry ? <button type="button" className="primary" onClick={() => void verifyAndRetryBillingBulk()} disabled={billingBulkWorking || billingBulkValidating}>Verify &amp; Retry ({billingVerifyRetryCount})</button> : (!billingShowReupload && (!billingHasResults || billingBulkWorking || billingBulkValidating)) && <button type="button" className="primary" onClick={() => void submitBillingBulk()} disabled={billingBulkWorking || billingBulkValidating || !billingStageAllowed || billingValidCount === 0}>{billingPrimaryLabel}</button>}</>}</div></div></div>
     })()}
   </>
 }
@@ -4581,7 +5744,7 @@ type BillingDueDateBulkRow = {
   error: string
   errors?: string[]
   billingPlanItem?: string
-  status?: 'Success' | 'Failed' | 'Unknown'
+  status?: 'Success' | 'Failed' | 'Unknown' | 'Not attempted'
   reason?: string
 }
 
@@ -4627,7 +5790,7 @@ function resolveDueDateItemUsage(raw: string, billingType: BillingType): { code:
 
 function formatIsoAsDdMmYyyy(iso: string): string {
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-  return m ? `${m[3]}-${m[2]}-${m[1]}` : iso || '—'
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso || '—'
 }
 
 function BillingDueDates({ projectId, projectName, projectCurrency, projectStartDate, projectEndDate, workPackages, active, editing }: { projectId: string; projectName?: string; projectCurrency: string; projectStartDate?: string; projectEndDate?: string; workPackages?: ProjectWorkspaceResponse['workPackages']; active: boolean; editing: boolean }) {
@@ -4641,6 +5804,7 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
   const [bulkWorking, setBulkWorking] = useState(false)
   const [bulkValidating, setBulkValidating] = useState(false)
   const [bulkProgress, setBulkProgress] = useState(0)
+  const [bulkProgressLabel, setBulkProgressLabel] = useState('Posting billing due dates to SAP')
   const [bulkFeedback, setBulkFeedback] = useState('')
   const [downloadingTemplate, setDownloadingTemplate] = useState(false)
   const suggestionsId = useId()
@@ -4768,7 +5932,7 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
     if (!file) return
     setBulkFeedback('')
     try {
-      const book = XLSX.read(await file.arrayBuffer(), { type: 'array' })
+      const book = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: false, cellNF: true })
       const sheetName = book.SheetNames.find(name => {
         const lower = name.trim().toLowerCase()
         return lower === 'upload data' || lower === 'uplaod data'
@@ -4919,10 +6083,17 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         }
       }
 
-      const parseStrictCalendarCell = (cellVal: string | number | Date | undefined): { iso: string; plainNumber?: boolean } => {
+      const parseStrictCalendarCell = (cellVal: string | number | Date | undefined, rowNumber1Based?: number, colIdx?: number): { iso: string; plainNumber?: boolean } => {
         if (typeof cellVal === 'number') {
           if (cellVal <= 0 || cellVal < 36526 || cellVal > 109574) {
             return { iso: '', plainNumber: true }
+          }
+          if (rowNumber1Based != null && colIdx != null && colIdx >= 0) {
+            const cellAddr = XLSX.utils.encode_cell({ r: rowNumber1Based - 1, c: colIdx })
+            const cellObj = sheet[cellAddr] as XLSX.CellObject | undefined
+            if (cellObj?.w && /^\d+(?:\.\d+)?$/.test(cellObj.w.trim())) {
+              return { iso: '', plainNumber: true }
+            }
           }
           return { iso: excelDateValue(cellVal) }
         }
@@ -5019,6 +6190,37 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
       const preserved: BillingDueDateResultExportRow[] = []
       const parsed: BillingDueDateBulkRow[] = []
       const seenExcelRowSignatures = new Map<string, number>()
+      let skippedExistingDueDates = 0
+      const existingDuePoolByContract = new Map<string, Array<{
+        dateIso: string
+        amountNum: number
+        serviceStartIso: string
+        serviceEndIso: string
+      }>>()
+      if (colStatus < 0) {
+        for (const contract of liveContracts) {
+          const items = (contract.dueDates || [])
+            .map(d => ({
+              dateIso: excelDateValue(d.date) || dateInputValue(d.date),
+              amountNum: numeric(String(d.amount || '').replace(/,/g, '')),
+              serviceStartIso: excelDateValue(d.serviceStart || '') || dateInputValue(d.serviceStart || ''),
+              serviceEndIso: excelDateValue(d.serviceEnd || '') || dateInputValue(d.serviceEnd || ''),
+            }))
+            .filter(item => Boolean(item.dateIso))
+          if (items.length) existingDuePoolByContract.set(contract.id, items)
+        }
+      }
+
+      const remainingByContract = new Map<string, number>()
+      const allocatedByContract = new Map<string, number>()
+      for (const contract of liveContracts) {
+        const bType = billingTypeFor(contract.contractType)
+        if (bType === 'fixed' || bType === 'periodic') {
+          const totalBillable = numeric(String(contract.amountToBill || '').replace(/,/g, ''))
+          const existingSum = (contract.dueDates || []).reduce((sum, d) => sum + numeric(String(d.amount || '').replace(/,/g, '')), 0)
+          remainingByContract.set(contract.id, Math.max(0, Math.round((totalBillable - existingSum) * 100) / 100))
+        }
+      }
 
       for (let i = 1; i < rawMatrix.length; i += 1) {
         const row = rawMatrix[i] || []
@@ -5039,7 +6241,7 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         const statusLower = rowStatus.toLowerCase()
         const strictMatch = resolveStrictContract(rawItem)
         const matchedContract = strictMatch.contract
-        const dueDateParsed = parseStrictCalendarCell(rawDueDate)
+        const dueDateParsed = parseStrictCalendarCell(rawDueDate, i + 1, colDueDate)
         const dueDateIso = dueDateParsed.iso
 
         if (colStatus >= 0 && statusLower === 'success') {
@@ -5055,8 +6257,8 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
               contractType: normalizeDueDateBillingTypeLabel(matchedContract?.contractType || rawContractTypeCell || ''),
               billingDueDate: dueDateIso || String(rawDueDate ?? '').trim(),
               amount: String(rawAmountCell ?? '').replace(/,/g, '').trim(),
-              serviceStart: parseStrictCalendarCell(rawServiceStart).iso || String(rawServiceStart ?? '').trim(),
-              serviceEnd: parseStrictCalendarCell(rawServiceEnd).iso || String(rawServiceEnd ?? '').trim(),
+              serviceStart: parseStrictCalendarCell(rawServiceStart, i + 1, colServiceStart).iso || String(rawServiceStart ?? '').trim(),
+              serviceEnd: parseStrictCalendarCell(rawServiceEnd, i + 1, colServiceEnd).iso || String(rawServiceEnd ?? '').trim(),
               billingPlanItem: rawPlanItemKey,
               status: 'Success',
               reason: colReason >= 0 ? String(row[colReason] ?? '').trim() : '',
@@ -5069,8 +6271,8 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         const canonicalBillingTypeLabel = matchedContract
           ? normalizeDueDateBillingTypeLabel(matchedContract.contractType)
           : (rawContractTypeCell ? normalizeDueDateBillingTypeLabel(rawContractTypeCell) : '—')
-        const serviceStartParsed = parseStrictCalendarCell(rawServiceStart)
-        const serviceEndParsed = parseStrictCalendarCell(rawServiceEnd)
+        const serviceStartParsed = parseStrictCalendarCell(rawServiceStart, i + 1, colServiceStart)
+        const serviceEndParsed = parseStrictCalendarCell(rawServiceEnd, i + 1, colServiceEnd)
         const serviceStartIso = serviceStartParsed.iso
         const serviceEndIso = serviceEndParsed.iso
 
@@ -5084,6 +6286,33 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         const rawDueDateText = String(rawDueDate ?? '').trim()
         const rawServiceStartText = String(rawServiceStart ?? '').trim()
         const rawServiceEndText = String(rawServiceEnd ?? '').trim()
+
+        // Skip untouched pre-loaded existing SAP due dates at the top of the template
+        if (colStatus < 0 && matchedContract && billingType && dueDateIso) {
+          const pool = existingDuePoolByContract.get(matchedContract.id)
+          if (pool?.length) {
+            const matchIdx = pool.findIndex(item => {
+              if (item.dateIso !== dueDateIso) return false
+              if (billingType === 'fixed' || billingType === 'periodic') {
+                const rowAmt = Number.isFinite(parsedAmountNumber) ? parsedAmountNumber : 0
+                if (Math.abs(rowAmt - item.amountNum) > 0.05) return false
+              } else if (rawAmountText) {
+                return false
+              }
+              if (billingType === 'periodic') {
+                if (serviceStartIso !== item.serviceStartIso || serviceEndIso !== item.serviceEndIso) return false
+              } else if (rawServiceStartText || rawServiceEndText) {
+                return false
+              }
+              return true
+            })
+            if (matchIdx >= 0) {
+              pool.splice(matchIdx, 1)
+              skippedExistingDueDates += 1
+              continue
+            }
+          }
+        }
 
         if (colStatus >= 0 && statusLower === 'success') {
           errors.push('Not found in SAP')
@@ -5164,6 +6393,17 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
               seenExcelRowSignatures.set(sig, i + 1)
             }
           }
+
+          if (needsAmount && Number.isFinite(parsedAmountNumber) && parsedAmountNumber > 0 && remainingByContract.has(matchedContract.id) && !errors.length) {
+            const remaining = remainingByContract.get(matchedContract.id) ?? 0
+            const allocated = allocatedByContract.get(matchedContract.id) ?? 0
+            if (allocated + parsedAmountNumber > remaining + 0.05) {
+              const leftNow = Math.max(0, Math.round((remaining - allocated) * 100) / 100)
+              errors.push(`Exceeds remaining (${billingMoney(String(leftNow), matchedContract.currency || data?.currency || projectCurrency || 'INR')})`)
+            } else {
+              allocatedByContract.set(matchedContract.id, Math.round((allocated + parsedAmountNumber) * 100) / 100)
+            }
+          }
         }
 
         const defaultUsageRes = billingType ? resolveDueDateItemUsage('', billingType) : { code: '', label: '' }
@@ -5191,8 +6431,8 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         setBulkRows([])
         setBulkFeedback(preserved.length > 0
           ? 'All rows in this result workbook already succeeded in SAP. Nothing left to upload.'
-          : skippedUntouchedPrepopulated > 0
-            ? 'No due dates were entered. Please enter a Date (and Amount / Service Dates where applicable) for at least one Work Package row in the template before uploading.'
+          : skippedExistingDueDates > 0 || skippedUntouchedPrepopulated > 0
+            ? 'No new due dates were entered. Please enter a Date (and Amount / Service Dates where applicable) for at least one editable Work Package row below the existing SAP due dates before uploading.'
             : 'No billing due date rows were found in the uploaded Excel file.')
         return
       }
@@ -5206,23 +6446,23 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
     }
   }
 
-  const submitBulkDueDates = async () => {
-    if (bulkWorking || bulkValidating || !bulkRows.length) return
-    const isRetry = bulkRows.some(row => row.status)
-    const targetIndices = bulkRows
-      .map((row, idx) => ({ row, idx }))
-      .filter(({ row }) => !row.error && (!isRetry || row.status === 'Failed'))
-      .map(({ idx }) => idx)
+  const executeBulkDueDates = async (
+    initialRows: BillingDueDateBulkRow[],
+    targetIndices: number[],
+    progressLabel = 'Posting billing due dates to SAP',
+    keepWorkingOpen = false,
+  ) => {
     if (!targetIndices.length) return
 
+    setBulkProgressLabel(progressLabel)
     setBulkWorking(true)
     setBulkFeedback('')
-    setBulkProgress(5)
+    setBulkProgress(keepWorkingOpen ? 25 : 5)
 
     const targetSet = new Set(targetIndices)
-    const nextRows = bulkRows.map((row, idx) => {
+    const nextRows = initialRows.map((row, idx) => {
       if (targetSet.has(idx)) return { ...row, status: undefined, reason: '' }
-      if (row.error) return { ...row, status: 'Failed' as const, reason: row.error }
+      if (row.error && !row.status) return { ...row, status: 'Failed' as const, reason: row.error }
       return { ...row }
     })
     const batchCurrency = data?.currency || projectCurrency || 'INR'
@@ -5264,7 +6504,7 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
             } else if (outcome?.status === 'unknown') {
               hasUnknownOutcome = true
               nextRows[rowIdx].status = 'Unknown'
-              nextRows[rowIdx].reason = outcome.reason || 'Verify in SAP before retrying.'
+              nextRows[rowIdx].reason = outcome.reason || 'Click Verify & Retry to check live SAP safely.'
             } else {
               nextRows[rowIdx].status = 'Failed'
               nextRows[rowIdx].reason = outcome?.reason || 'SAP rejected this billing due date.'
@@ -5275,8 +6515,8 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
           setBulkProgress(Math.round((processed / targetIndices.length) * 100))
           if (hasUnknownOutcome) {
             for (const remainingRowIdx of targetIndices.slice(offset + CHUNK_SIZE)) {
-              nextRows[remainingRowIdx].status = 'Failed'
-              nextRows[remainingRowIdx].reason = 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.'
+              nextRows[remainingRowIdx].status = 'Not attempted'
+              nextRows[remainingRowIdx].reason = 'Not attempted because the previous SAP batch timed out or could not be verified. Click Verify & Retry to continue safely.'
             }
             setBulkRows([...nextRows])
             break
@@ -5286,14 +6526,14 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
             usedFallback = true
             break
           }
-          const chunkMsg = batchError instanceof ApiError ? batchError.message : batchError instanceof Error ? batchError.message : 'SAP batch timed out or could not be confirmed. Verify in SAP before retrying.'
+          const chunkMsg = batchError instanceof ApiError ? batchError.message : batchError instanceof Error ? batchError.message : 'SAP batch timed out or could not be confirmed. Click Verify & Retry to check live SAP safely.'
           chunkIndices.forEach(rowIdx => {
             nextRows[rowIdx].status = 'Unknown'
             nextRows[rowIdx].reason = chunkMsg
           })
           for (const remainingRowIdx of targetIndices.slice(offset + CHUNK_SIZE)) {
-            nextRows[remainingRowIdx].status = 'Failed'
-            nextRows[remainingRowIdx].reason = 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.'
+            nextRows[remainingRowIdx].status = 'Not attempted'
+            nextRows[remainingRowIdx].reason = 'Not attempted because the previous SAP batch timed out or could not be verified. Click Verify & Retry to continue safely.'
           }
           setBulkRows([...nextRows])
           setBulkFeedback(chunkMsg)
@@ -5359,10 +6599,112 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
     }
   }
 
+  const submitBulkDueDates = async () => {
+    if (bulkWorking || bulkValidating || !bulkRows.length) return
+    const isRetry = bulkRows.some(row => row.status)
+    const targetIndices = bulkRows
+      .map((row, idx) => ({ row, idx }))
+      .filter(({ row }) => !row.error && (!isRetry || row.status === 'Failed' || row.status === 'Not attempted'))
+      .map(({ idx }) => idx)
+    if (!targetIndices.length) return
+    await executeBulkDueDates(bulkRows, targetIndices, 'Posting billing due dates to SAP')
+  }
+
+  const verifyAndRetryBulkDueDates = async () => {
+    if (bulkWorking || bulkValidating || !bulkRows.length) return
+    const candidateIndices = bulkRows
+      .map((row, idx) => ((!row.error && (row.status === 'Unknown' || row.status === 'Not attempted')) || row.error === 'Verify in SAP' ? idx : -1))
+      .filter(idx => idx >= 0)
+    if (!candidateIndices.length) return
+
+    setBulkProgressLabel('Verifying timed-out due dates against live SAP...')
+    setBulkWorking(true)
+    setBulkFeedback('')
+    setBulkProgress(10)
+
+    try {
+      const refreshed = await projectService.getBilling(projectId)
+      window.dispatchEvent(new CustomEvent('project-billing-refreshed', { detail: { projectId, billing: refreshed } }))
+      const liveContracts = refreshed.contracts || []
+
+      const normItemNo = (v: string) => String(v || '').trim().replace(/^0+/, '') || '0'
+      const consumedDueDateKeys = new Set<string>()
+      const reconciledRows = bulkRows.map(row => ({ ...row }))
+      const stillPendingIndices: number[] = []
+      let verifiedAlreadySaved = 0
+
+      for (const idx of candidateIndices) {
+        const row = reconciledRows[idx]
+        if (row.error === 'Verify in SAP') {
+          row.error = ''
+          row.errors = undefined
+        }
+        const contract = liveContracts.find(c => normItemNo(c.id) === normItemNo(row.salesOrderItem))
+        let matchedIdx = -1
+        if (contract) {
+          matchedIdx = contract.dueDates.findIndex((dd, ddIdx) => {
+            const key = `${contract.id}::${dd.billingPlanItem || ddIdx}`
+            if (consumedDueDateKeys.has(key)) return false
+            if (dateInputValue(dd.date || '') !== row.billingDueDate) return false
+            if (row.billingType === 'fixed' || row.billingType === 'periodic') {
+              const liveAmt = numeric(dd.amount || '0')
+              const rowAmt = numeric(row.amount || '0')
+              if (Math.abs(liveAmt - rowAmt) >= 0.01) return false
+            }
+            if (row.billingType === 'periodic') {
+              if (row.serviceStart && dateInputValue(dd.serviceStart || '') !== row.serviceStart) return false
+              if (row.serviceEnd && dateInputValue(dd.serviceEnd || '') !== row.serviceEnd) return false
+            }
+            return true
+          })
+        }
+        if (contract && matchedIdx >= 0) {
+          const matchedDd = contract.dueDates[matchedIdx]
+          consumedDueDateKeys.add(`${contract.id}::${matchedDd.billingPlanItem || matchedIdx}`)
+          row.status = 'Success'
+          row.billingPlanItem = matchedDd.billingPlanItem || row.billingPlanItem
+          row.reason = 'Verified in SAP (already created)'
+          verifiedAlreadySaved += 1
+        } else {
+          stillPendingIndices.push(idx)
+        }
+      }
+
+      setBulkRows([...reconciledRows])
+
+      if (!stillPendingIndices.length) {
+        setBulkProgress(100)
+        downloadBulkResults(reconciledRows, liveContracts)
+        setBulkWorking(false)
+        setBulkFeedback(`All ${verifiedAlreadySaved} timed-out due date${verifiedAlreadySaved === 1 ? '' : 's'} were already created in SAP. No duplicate upload was needed.`)
+        return
+      }
+
+      await executeBulkDueDates(
+        reconciledRows,
+        stillPendingIndices,
+        verifiedAlreadySaved > 0
+          ? `Verified ${verifiedAlreadySaved} in SAP · Retrying ${stillPendingIndices.length} pending due date${stillPendingIndices.length === 1 ? '' : 's'}`
+          : `Retrying ${stillPendingIndices.length} pending due date${stillPendingIndices.length === 1 ? '' : 's'} in SAP`,
+        true,
+      )
+    } catch (reason) {
+      setBulkWorking(false)
+      setBulkFeedback(reason instanceof ApiError ? reason.message : reason instanceof Error ? reason.message : 'Unable to verify existing billing due dates in SAP right now.')
+    }
+  }
+
   const hasBulkResults = bulkRows.some(row => row.status)
   const validBulkCount = bulkRows.filter(row => !row.error).length
   const invalidBulkCount = bulkRows.length - validBulkCount
-  const canRetryFailed = hasBulkResults && bulkRows.some(row => !row.error && row.status === 'Failed')
+  const bulkVerifyRetryCount = hasBulkResults
+    ? bulkRows.filter(row => !row.error && (row.status === 'Unknown' || row.status === 'Not attempted')).length
+    : bulkRows.filter(row => row.error === 'Verify in SAP').length
+  const showBulkVerifyRetry = !bulkWorking && !bulkValidating && bulkVerifyRetryCount > 0 && (hasBulkResults || validBulkCount === 0)
+  const hasBulkFailedRows = hasBulkResults
+    ? bulkRows.some(row => row.status === 'Failed')
+    : bulkRows.some(row => Boolean(row.error) && row.error !== 'Verify in SAP')
+  const showBulkReupload = !bulkWorking && !bulkValidating && (hasBulkResults ? hasBulkFailedRows : (validBulkCount === 0 && hasBulkFailedRows))
 
   return <div className="billing-due-date-view">
     <div className="billing-due-bulk-toolbar">
@@ -5428,18 +6770,30 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
         <div className="work-package-modal-header">
           <div>
             <p className="work-package-step">Billing due dates</p>
-            <h2 id="billing-due-bulk-title">Billing Due Dates Bulk Upload</h2>
+            <h2 id="billing-due-bulk-title">Billing due dates bulk upload</h2>
           </div>
-          <button type="button" className="text-button" onClick={closeBulkModal} disabled={bulkWorking || bulkValidating}>Close</button>
         </div>
         {!bulkRows.length && <div className="bulk-upload-toolbar">
-          <label className="bulk-file-drop">
-            <span aria-hidden="true">⇧</span>
-            <strong>Upload billing due dates Excel file</strong>
-            <small>Choose a completed Billing Due Dates template (.xlsx)</small>
+          <label
+            className="bulk-file-drop"
+            onDragOver={event => { event.preventDefault(); event.currentTarget.classList.add('is-dragging') }}
+            onDragLeave={event => event.currentTarget.classList.remove('is-dragging')}
+            onDrop={event => {
+              event.preventDefault()
+              event.currentTarget.classList.remove('is-dragging')
+              const file = event.dataTransfer.files?.[0]
+              if (file && !bulkWorking && !bulkValidating) void parseBulkFile(file)
+            }}
+          >
+            <span className="bulk-file-drop-icon" aria-hidden="true"><BulkCloudUploadIcon /></span>
+            <strong>Upload Excel file</strong>
+            <small>Choose the completed template (.xlsx)</small>
             <input type="file" accept=".xlsx,.xls" disabled={bulkWorking || bulkValidating} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} />
           </label>
-          <a className="secondary bulk-sample-download" href="#download-billing-due-dates-template" onClick={event => { event.preventDefault(); void downloadTemplate() }}>{downloadingTemplate ? 'Preparing template...' : '↓ Download sample Excel template'}</a>
+          <a className="bulk-sample-download" href="#download-billing-due-dates-template" onClick={event => { event.preventDefault(); void downloadTemplate() }}>
+            <BulkDownloadIcon />
+            <span>{downloadingTemplate ? 'Preparing template...' : 'Download sample Excel template'}</span>
+          </a>
         </div>}
         {bulkFeedback && <p className="billing-action-feedback" role="alert">{bulkFeedback}</p>}
         {bulkRows.length > 0 && <>
@@ -5453,7 +6807,7 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
             {(bulkValidating || hasBulkResults) && <span>
               {bulkValidating
                 ? 'Validating rows against live SAP billing items...'
-                : `${bulkRows.filter(r => r.status === 'Success').length} succeeded · ${bulkRows.filter(r => r.status === 'Failed').length} failed · ${bulkRows.filter(r => r.status === 'Unknown').length} need verification`}
+                : `${bulkRows.filter(r => r.status === 'Success').length} succeeded · ${bulkRows.filter(r => r.status === 'Failed').length} failed · ${bulkRows.filter(r => r.status === 'Unknown' || r.status === 'Not attempted').length} need verification`}
             </span>}
           </div>
           <div className="bulk-preview-table">
@@ -5476,9 +6830,9 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
                   <td>{row.billingItemLabel || '—'}</td>
                   <td>{row.contractType}</td>
                   <td>{formatIsoAsDdMmYyyy(row.billingDueDate)}</td>
-                  <td>{row.amount ? (Number.isFinite(Number(row.amount)) ? billingMoney(row.amount, row.currency) : row.amount) : '—'}</td>
-                  <td>{row.serviceStart ? formatIsoAsDdMmYyyy(row.serviceStart) : '—'}</td>
-                  <td>{row.serviceEnd ? formatIsoAsDdMmYyyy(row.serviceEnd) : '—'}</td>
+                  {row.amount?.trim() ? <td>{Number.isFinite(Number(row.amount)) ? billingMoney(row.amount, row.currency) : row.amount}</td> : (row.billingType === 'timeAndMaterials' || row.billingType === 'usageBased') ? <td className="not-applicable">N/A</td> : <td>—</td>}
+                  {row.serviceStart?.trim() ? <td>{formatIsoAsDdMmYyyy(row.serviceStart)}</td> : (row.billingType === 'fixed' || row.billingType === 'timeAndMaterials' || row.billingType === 'usageBased') ? <td className="not-applicable">N/A</td> : <td>—</td>}
+                  {row.serviceEnd?.trim() ? <td>{formatIsoAsDdMmYyyy(row.serviceEnd)}</td> : (row.billingType === 'fixed' || row.billingType === 'timeAndMaterials' || row.billingType === 'usageBased') ? <td className="not-applicable">N/A</td> : <td>—</td>}
                   {hasBulkResults
                     ? <><td>{row.billingPlanItem || '—'}</td><td className={`bulk-result-status ${(row.status || '').toLowerCase()}`}>{row.status || '—'}</td><td className="bulk-result-reason">{row.reason ? <div className="bulk-validation-list">{row.reason.split('\n').map((line, lineIdx) => <span key={lineIdx}>{line}</span>)}</div> : '—'}</td></>
                     : bulkValidating
@@ -5489,24 +6843,33 @@ function BillingDueDates({ projectId, projectName, projectCurrency, projectStart
             </table>
           </div>
           {bulkWorking && <div className="bulk-progress" role="status">
-            <div className="bulk-progress-label"><strong>Posting billing due dates to SAP</strong><span>{bulkProgress}%</span></div>
+            <div className="bulk-progress-label"><strong>{bulkProgressLabel}</strong><span>{bulkProgress}%</span></div>
             <div className="bulk-progress-track"><span style={{ width: `${bulkProgress}%` }} /></div>
           </div>}
         </>}
         <div className="form-actions">
           <button type="button" className="secondary" onClick={closeBulkModal} disabled={bulkWorking || bulkValidating}>Cancel</button>
           {bulkRows.length > 0 && <>
-            <button type="button" className="secondary" disabled={bulkWorking || bulkValidating} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button>
-            <input type="file" accept=".xlsx,.xls" hidden disabled={bulkWorking || bulkValidating} onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} />
             <button type="button" className="secondary" onClick={() => downloadBulkResults()} disabled={bulkWorking || bulkValidating}>Download results</button>
-            <button
+            {showBulkReupload && <>
+              <button type="button" className={showBulkVerifyRetry ? 'secondary' : 'primary'} onClick={event => (event.currentTarget.nextElementSibling as HTMLInputElement | null)?.click()}>Re-upload</button>
+              <input type="file" accept=".xlsx,.xls" hidden onChange={event => { void parseBulkFile(event.target.files?.[0]); event.target.value = '' }} />
+            </>}
+            {showBulkVerifyRetry ? <button
+              type="button"
+              className="primary"
+              onClick={() => void verifyAndRetryBulkDueDates()}
+              disabled={bulkWorking || bulkValidating}
+            >
+              Verify &amp; Retry ({bulkVerifyRetryCount})
+            </button> : (!showBulkReupload && (!hasBulkResults || bulkWorking || bulkValidating)) && <button
               type="button"
               className="primary"
               onClick={() => void submitBulkDueDates()}
-              disabled={bulkWorking || bulkValidating || (hasBulkResults ? !canRetryFailed : validBulkCount === 0)}
+              disabled={bulkWorking || bulkValidating || validBulkCount === 0}
             >
-              {bulkWorking ? 'Posting...' : bulkValidating ? 'Validating...' : hasBulkResults ? 'Retry failed rows' : invalidBulkCount > 0 ? `Create valid due dates (${validBulkCount})` : 'Create due dates'}
-            </button>
+              {bulkWorking ? 'Posting...' : bulkValidating ? 'Validating...' : invalidBulkCount > 0 ? `Create valid due dates (${validBulkCount})` : 'Create due dates'}
+            </button>}
           </>}
         </div>
       </div>

@@ -8,10 +8,18 @@ export type BillingTemplateWorkPackage = {
   plannedRevenue?: number | null
 }
 
+export type BillingTemplateExistingRow = {
+  sapItemNumber: string
+  contractType: string
+  workPackageLabel: string
+  plannedRevenue?: number | string | null
+}
+
 export type BillingTemplateInput = {
   projectId: string
   projectCurrency?: string
   workPackages: BillingTemplateWorkPackage[]
+  existingRows?: BillingTemplateExistingRow[]
   nextItemNumber?: number
 }
 
@@ -92,16 +100,16 @@ export function formatBillingWorkPackageLabel(wp: { id: string; name?: string })
 }
 
 const UPLOAD_HEADERS: Array<{ label: string; width: number }> = [
-  { label: 'Billing Item', width: 16 },
-  { label: 'Contract Type', width: 28 },
-  { label: 'Assigned Work Packages', width: 42 },
-  { label: 'Planned Revenue (Auto)', width: 24 },
+  { label: 'Billing Item', width: 18 },
+  { label: 'Contract Type', width: 24 },
+  { label: 'Assigned Work Packages', width: 46 },
+  { label: 'Planned Revenue (Auto)', width: 26 },
 ]
 
 const RESULT_EXTRA_HEADERS: Array<{ label: string; width: number }> = [
-  { label: 'SAP Item #', width: 14 },
-  { label: 'Status', width: 14 },
-  { label: 'Reason', width: 56 },
+  { label: 'SAP Item #', width: 16 },
+  { label: 'Status', width: 16 },
+  { label: 'Reason', width: 54 },
 ]
 
 function buildStylesXml() {
@@ -125,10 +133,10 @@ function buildStylesXml() {
   // 16: Status Success (soft green bold, LOCKED)
   // 17: Status Failed (soft red bold, LOCKED)
   // 18: Status Unknown/Warning (soft amber bold, LOCKED)
-  // 19: Planned Revenue auto cell (#,##0.00, light white #F2F2F2, right aligned, LOCKED)
+  // 19: Planned Revenue auto cell (#,##0.00, light white #F7F7F7, right aligned, LOCKED)
   // 20: Success locked text cell (soft green #DCFCE7, dark green text, LOCKED)
   // 21: Success locked amount cell (#,##0.00, soft green #DCFCE7, dark green text, right aligned, LOCKED)
-  // 22: Locked read-only result metadata cell (light white #F2F2F2, LOCKED)
+  // 22: Locked read-only result metadata cell (light white #F7F7F7, LOCKED)
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="1">
@@ -147,7 +155,7 @@ function buildStylesXml() {
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/><bgColor indexed="64"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF334155"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFEEF5FC"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFEDF7F2"/><bgColor indexed="64"/></patternFill></fill>
@@ -155,7 +163,7 @@ function buildStylesXml() {
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1EDF8"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/><bgColor indexed="64"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFFFFF"/><bgColor indexed="64"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/><bgColor indexed="64"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -170,7 +178,7 @@ function buildStylesXml() {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="23">
+  <cellXfs count="24">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
@@ -194,6 +202,7 @@ function buildStylesXml() {
     <xf numFmtId="0" fontId="4" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <xf numFmtId="164" fontId="4" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="3" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
   </cellXfs>
   <dxfs count="6">
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFEEF5FC"/><bgColor rgb="FFEEF5FC"/></patternFill></fill></dxf>
@@ -206,7 +215,7 @@ function buildStylesXml() {
 </styleSheet>`
 }
 
-function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingResultExportRow[]) {
+function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingResultExportRow[], existingRows?: BillingTemplateExistingRow[]) {
   const includeResults = Array.isArray(resultRows)
   const headers = includeResults ? [...UPLOAD_HEADERS, ...RESULT_EXTRA_HEADERS] : UPLOAD_HEADERS
   const lastColLetter = columnLetter(headers.length - 1)
@@ -219,12 +228,18 @@ function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingR
     .map((header, index) => inlineCell(`${columnLetter(index)}1`, header.label, 1))
     .join('')
 
+  const preloadedRows = includeResults ? [] : (existingRows || []).filter(r => r.sapItemNumber || r.workPackageLabel)
+  const newStartRow = preloadedRows.length + 2
+  const cfStart = includeResults ? 2 : newStartRow
+
   const wpRefLastRow = Math.max(2, workPackageCount + 1)
-  const totalRows = includeResults ? Math.max(resultRows.length + 1, 2) : MAX_INPUT_ROWS + 1
+  const totalRows = includeResults
+    ? Math.max(resultRows.length + 1, 2)
+    : Math.max(MAX_INPUT_ROWS + 1, newStartRow + 100)
   const validationEndRow = Math.max(VALIDATION_LAST_ROW, totalRows)
 
   const plannedRevFormula = (r: number) =>
-    `IF(TRIM($C${r})="","",IFERROR(INDEX('Project Work Packages'!$G$2:$G$${wpRefLastRow},MATCH($C${r},'Project Work Packages'!$F$2:$F$${wpRefLastRow},0)),""))`
+    `IF(TRIM($C${r})="","",IFERROR(INDEX('Project Work Packages'!$G$2:$G$${wpRefLastRow},MATCH(TRIM($C${r}),'Project Work Packages'!$F$2:$F$${wpRefLastRow},0)),""))`
 
   const rowsXml: string[] = [`<row r="1" ht="34" customHeight="1">${headerCells}</row>`]
 
@@ -258,7 +273,27 @@ function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingR
       )
     })
   } else {
-    for (let rowIndex = 2; rowIndex <= MAX_INPUT_ROWS + 1; rowIndex += 1) {
+    // 1. Pre-load existing SAP Billing Items as locked (#F7F7F7) read-only rows at the top
+    preloadedRows.forEach((row, idx) => {
+      const r = idx + 2
+      const hasKnownRev = typeof row.plannedRevenue === 'number' && Number.isFinite(row.plannedRevenue)
+      const plannedRevCell = workPackageCount > 0
+        ? `<c r="D${r}" s="19"><f>${plannedRevFormula(r)}</f>${hasKnownRev ? `<v>${row.plannedRevenue}</v>` : ''}</c>`
+        : hasKnownRev
+          ? `<c r="D${r}" s="19"><v>${row.plannedRevenue}</v></c>`
+          : `<c r="D${r}" s="19"/>`
+      rowsXml.push(
+        `<row r="${r}" ht="22" customHeight="1">${[
+          numericOrInlineCell(`A${r}`, row.sapItemNumber, 23),
+          inlineCell(`B${r}`, row.contractType, 23),
+          inlineCell(`C${r}`, row.workPackageLabel, 23),
+          plannedRevCell,
+        ].join('')}</row>`,
+      )
+    })
+
+    // 2. Editable blank rows below existing SAP Billing Items
+    for (let rowIndex = newStartRow; rowIndex <= totalRows; rowIndex += 1) {
       // Col D: Locked live Planned Revenue for ALL 4 contract types
       const plannedRevenueCell = workPackageCount > 0
         ? `<c r="D${rowIndex}" s="19"><f>${plannedRevFormula(rowIndex)}</f></c>`
@@ -274,42 +309,42 @@ function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingR
     }
   }
 
-  const wrapResultGuard = (formula: string) => (includeResults ? `AND($F2&lt;&gt;"Success",${formula})` : formula)
+  const wrapResultGuard = (formula: string) => (includeResults ? `AND($F${cfStart}&lt;&gt;"Success",${formula})` : formula)
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
   <dimension ref="A1:${lastColLetter}${totalRows}"/>
-  <sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>
+  <sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A${cfStart}" sqref="A${cfStart}"/></sheetView></sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>${colTags}</cols>
   <sheetData>${rowsXml.join('')}</sheetData>
   <sheetProtection sheet="1" objects="1" scenarios="1" formatColumns="0" formatRows="0" sort="0" autoFilter="0"/>
   <autoFilter ref="A1:${lastColLetter}${totalRows}"/>
-  <conditionalFormatting sqref="C2:C${validationEndRow}">
-    <cfRule type="expression" dxfId="4" priority="1" stopIfTrue="1"><formula>${wrapResultGuard('AND(TRIM($C2)&lt;&gt;"",OR(COUNTIF($C$2:$C$1000,$C2)&gt;1,LEFT(TRIM($C2),1)="(",AND(TRIM(LOWER($B2))="usage based",COUNTIF(WP_Service,$C2)=0),AND(OR(TRIM(LOWER($B2))="t&amp;m",TRIM(LOWER($B2))="fixed",TRIM(LOWER($B2))="periodic service"),COUNTIF(WP_Resource,$C2)=0),AND(TRIM($B2)="",COUNTIF(WP_All,$C2)=0)))')}</formula></cfRule>
+  <conditionalFormatting sqref="C${cfStart}:C${validationEndRow}">
+    <cfRule type="expression" dxfId="4" priority="1" stopIfTrue="1"><formula>${wrapResultGuard(`AND(TRIM($C${cfStart})&lt;&gt;"",OR(COUNTIF($C$2:$C$${validationEndRow},$C${cfStart})&gt;1,LEFT(TRIM($C${cfStart}),1)="(",AND(TRIM(LOWER($B${cfStart}))="usage based",COUNTIF(WP_Service,$C${cfStart})=0),AND(OR(TRIM(LOWER($B${cfStart}))="t&amp;m",TRIM(LOWER($B${cfStart}))="fixed",TRIM(LOWER($B${cfStart}))="periodic service"),COUNTIF(WP_Resource,$C${cfStart})=0),AND(TRIM($B${cfStart})="",COUNTIF(WP_All,$C${cfStart})=0)))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="B2:B${validationEndRow}">
-    <cfRule type="expression" dxfId="4" priority="2" stopIfTrue="1"><formula>${wrapResultGuard('AND(TRIM($B2)&lt;&gt;"",OR(COUNTIF(ContractTypes,$B2)=0,AND($A2&lt;&gt;"",COUNTIFS($A$2:$A$1000,$A2,$B$2:$B$1000,"&lt;&gt;"&amp;$B2,$B$2:$B$1000,"&lt;&gt;")&gt;0)))')}</formula></cfRule>
+  <conditionalFormatting sqref="B${cfStart}:B${validationEndRow}">
+    <cfRule type="expression" dxfId="4" priority="2" stopIfTrue="1"><formula>${wrapResultGuard(`AND(TRIM($B${cfStart})&lt;&gt;"",OR(COUNTIF(ContractTypes,$B${cfStart})=0,AND($A${cfStart}&lt;&gt;"",COUNTIFS($A$2:$A$${validationEndRow},$A${cfStart},$B$2:$B$${validationEndRow},"&lt;&gt;"&amp;$B${cfStart},$B$2:$B$${validationEndRow},"&lt;&gt;")&gt;0)))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="D2:D${validationEndRow}">
-    <cfRule type="expression" dxfId="5" priority="3" stopIfTrue="1"><formula>${wrapResultGuard('AND(OR($A2&lt;&gt;"",TRIM($C2)&lt;&gt;""),IF($A2="",N($D2)&lt;=0,SUMIFS($D$2:$D$1000,$A$2:$A$1000,$A2)&lt;=0))')}</formula></cfRule>
+  <conditionalFormatting sqref="D${cfStart}:D${validationEndRow}">
+    <cfRule type="expression" dxfId="5" priority="3" stopIfTrue="1"><formula>${wrapResultGuard(`AND(OR($A${cfStart}&lt;&gt;"",TRIM($C${cfStart})&lt;&gt;""),IF($A${cfStart}="",N($D${cfStart})&lt;=0,SUMIFS($D$2:$D$${validationEndRow},$A$2:$A$${validationEndRow},$A${cfStart})&lt;=0))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="A2:C${validationEndRow}">
-    <cfRule type="expression" dxfId="0" priority="4"><formula>${wrapResultGuard('TRIM(LOWER($B2))="t&amp;m"')}</formula></cfRule>
-    <cfRule type="expression" dxfId="1" priority="5"><formula>${wrapResultGuard('TRIM(LOWER($B2))="fixed"')}</formula></cfRule>
-    <cfRule type="expression" dxfId="2" priority="6"><formula>${wrapResultGuard('TRIM(LOWER($B2))="periodic service"')}</formula></cfRule>
-    <cfRule type="expression" dxfId="3" priority="7"><formula>${wrapResultGuard('TRIM(LOWER($B2))="usage based"')}</formula></cfRule>
+  <conditionalFormatting sqref="A${cfStart}:C${validationEndRow}">
+    <cfRule type="expression" dxfId="0" priority="4"><formula>${wrapResultGuard(`TRIM(LOWER($B${cfStart}))="t&amp;m"`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="1" priority="5"><formula>${wrapResultGuard(`TRIM(LOWER($B${cfStart}))="fixed"`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="2" priority="6"><formula>${wrapResultGuard(`TRIM(LOWER($B${cfStart}))="periodic service"`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="3" priority="7"><formula>${wrapResultGuard(`TRIM(LOWER($B${cfStart}))="usage based"`)}</formula></cfRule>
   </conditionalFormatting>
   <dataValidations count="3">
-    <dataValidation type="whole" operator="greaterThanOrEqual" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Billing Item" error="Billing Item must be a whole number (1 or greater)." sqref="A2:A${validationEndRow}">
+    <dataValidation type="whole" operator="greaterThanOrEqual" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Billing Item" error="Billing Item must be a whole number (1 or greater)." sqref="A${cfStart}:A${validationEndRow}">
       <formula1>1</formula1>
     </dataValidation>
-    <dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Contract Type" error="Please select T&amp;M, Fixed, Periodic Service, or Usage based from the dropdown." sqref="B2:B${validationEndRow}">
+    <dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Contract Type" error="Please select T&amp;M, Fixed, Periodic Service, or Usage based from the dropdown." sqref="B${cfStart}:B${validationEndRow}">
       <formula1>ContractTypes</formula1>
     </dataValidation>
-    <dataValidation type="list" errorStyle="warning" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Check Work Package" error="Select an available Work Package from the dropdown. Each WP can only be assigned once." sqref="C2:C${validationEndRow}">
-      <formula1>IF(TRIM(LOWER($B2))="usage based",WP_Service,IF(TRIM($B2)="",WP_All,WP_Resource))</formula1>
+    <dataValidation type="list" errorStyle="warning" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Check Work Package" error="Select an available Work Package from the dropdown. Each WP can only be assigned once." sqref="C${cfStart}:C${validationEndRow}">
+      <formula1>IF($B${cfStart}="Usage based",WP_Service,IF($B${cfStart}="",WP_All,WP_Resource))</formula1>
     </dataValidation>
   </dataValidations>
   <pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>
@@ -318,27 +353,45 @@ function buildUploadDataSheetXml(workPackageCount: number, resultRows?: BillingR
 }
 
 function buildLegendSheetXml(projectId: string, projectCurrency: string) {
+  const colAWidth = 28
+  const colBWidth = 38
+  const colCWidth = 96
+  const legendRowHeight = (cells: Array<[string, number]>, minHeight = 20) => {
+    const maxLines = cells.reduce((max, [text, width]) => {
+      const clean = String(text || '').trim()
+      if (!clean) return max
+      const charsPerLine = Math.max(14, Math.floor(width * 0.92))
+      const lines = clean.split(/\r?\n/).reduce((sum, seg) => sum + Math.max(1, Math.ceil(seg.trim().length / charsPerLine)), 0)
+      return Math.max(max, lines)
+    }, 1)
+    return Math.max(minHeight, maxLines * 15 + 8)
+  }
+  const makeRow = (r: number, a: string, b: string, c: string, sA: number, sB: number, sC: number, minHeight = 26) => {
+    const ht = legendRowHeight([[a, colAWidth], [b, colBWidth], [c, colCWidth]], minHeight)
+    return `<row r="${r}" ht="${ht}" customHeight="1">${inlineCell(`A${r}`, a, sA)}${inlineCell(`B${r}`, b, sB)}${inlineCell(`C${r}`, c, sC)}</row>`
+  }
+  const subtitle = `Project Currency: ${projectCurrency || 'INR'}. Project Stage must be P002 (Contract Preparation) or P003 (In Execution) before uploading to SAP.`
   const rowsXml = [
     `<row r="1" ht="30" customHeight="1">${inlineCell('A1', `CUSTOMER PROJECTS – BILLING ITEMS UPLOAD TEMPLATE (${projectId})`, 4)}<c r="B1" s="4"/><c r="C1" s="4"/></row>`,
-    `<row r="2" ht="24" customHeight="1">${inlineCell('A2', `Project Currency: ${projectCurrency || 'INR'}. Project Stage must be P002 (Contract Preparation) or P003 (In Execution) before uploading to SAP.`, 5)}<c r="B2" s="5"/><c r="C2" s="5"/></row>`,
+    `<row r="2" ht="${legendRowHeight([[subtitle, colAWidth + colBWidth + colCWidth]], 26)}" customHeight="1">${inlineCell('A2', subtitle, 5)}<c r="B2" s="5"/><c r="C2" s="5"/></row>`,
     `<row r="3" ht="12" customHeight="1"/>`,
     `<row r="4" ht="26" customHeight="1">${inlineCell('A4', 'Field', 6)}${inlineCell('B4', 'Allowed Values / Format', 6)}${inlineCell('C4', 'Rules & SAP Behavior', 6)}</row>`,
-    `<row r="5" ht="36" customHeight="1">${inlineCell('A5', 'Billing Item', 7)}${inlineCell('B5', 'Whole number (1, 2, 3...)', 7)}${inlineCell('C5', 'Grouping key: repeat the same number on multiple rows to assign multiple Work Packages to one Billing Item. SAP item numbers are assigned automatically after existing SAP items.', 7)}</row>`,
-    `<row r="6" ht="36" customHeight="1">${inlineCell('A6', 'Contract Type', 7)}${inlineCell('B6', 'T&M; Fixed; Periodic Service; Usage based', 7)}${inlineCell('C6', 'Select from dropdown in column B. All rows with the same Billing Item number must have the exact same Contract Type.', 7)}</row>`,
-    `<row r="7" ht="42" customHeight="1">${inlineCell('A7', 'Assigned Work Packages', 7)}${inlineCell('B7', 'WP ID - WP Name (Live dropdown)', 7)}${inlineCell('C7', 'Each Work Package can belong to only ONE Billing Item. Usage based requires Service-Based WPs; T&M, Fixed, and Periodic Service require Resource-Based WPs. See "Project Work Packages" tab for availability.', 7)}</row>`,
-    `<row r="8" ht="44" customHeight="1">${inlineCell('A8', 'Planned Revenue (Auto)', 7)}${inlineCell('B8', 'Auto-calculated & Locked for ALL 4 contract types', 7)}${inlineCell('C8', 'Read-only locked live SAP Planned Revenue pulled from "Project Work Packages" on every row as soon as a Work Package is selected, and automatically used as the Billing Item amount (> 0 required).', 7)}</row>`,
+    makeRow(5, 'Billing Item', 'Whole number (1, 2, 3...)', 'Existing SAP Billing Items are pre-loaded as locked rows at the top of Upload Data (skipped automatically on upload). Enter new rows below them: reuse an existing Billing Item number (with the same Contract Type) to add Work Packages to that existing SAP Billing Item, or use a new number (repeated across rows) to create a new Billing Item.', 7, 7, 7),
+    makeRow(6, 'Contract Type', 'T&M; Fixed; Periodic Service; Usage based', 'Select from dropdown in column B. All rows with the same Billing Item number must have the exact same Contract Type.', 7, 7, 7),
+    makeRow(7, 'Assigned Work Packages', 'WP ID - WP Name (Live dropdown)', 'Each Work Package can belong to only ONE Billing Item. Usage based requires Service-Based WPs; T&M, Fixed, and Periodic Service require Resource-Based WPs. See "Project Work Packages" tab for availability.', 7, 7, 7),
+    makeRow(8, 'Planned Revenue (Auto)', 'Auto-calculated & Locked for ALL 4 contract types', 'Read-only locked live SAP Planned Revenue pulled from "Project Work Packages" on every row as soon as a Work Package is selected, and automatically used as the Billing Item amount (> 0 required).', 7, 7, 7),
     `<row r="9" ht="14" customHeight="1"/>`,
     `<row r="10" ht="26" customHeight="1">${inlineCell('A10', 'Contract Type Color Guide', 6)}${inlineCell('B10', 'SAP Item Category / Material', 6)}${inlineCell('C10', 'Required Work Package Type & Revenue Rule', 6)}</row>`,
-    `<row r="11" ht="24" customHeight="1">${inlineCell('A11', 'T&M', 8)}${inlineCell('B11', 'PS02 / P002 (Time & Expenses)', 8)}${inlineCell('C11', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 8)}</row>`,
-    `<row r="12" ht="24" customHeight="1">${inlineCell('A12', 'Fixed', 9)}${inlineCell('B12', 'PS01 / P001 (Fixed Price)', 9)}${inlineCell('C12', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 9)}</row>`,
-    `<row r="13" ht="24" customHeight="1">${inlineCell('A13', 'Periodic Service', 10)}${inlineCell('B13', 'PS06 / P003 (Periodic Service)', 10)}${inlineCell('C13', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 10)}</row>`,
-    `<row r="14" ht="24" customHeight="1">${inlineCell('A14', 'Usage based', 11)}${inlineCell('B14', 'PS07 / P002 (Usage-Based)', 11)}${inlineCell('C14', 'Service-Based WP only • Live Planned Revenue auto-fills in Col D (must be > 0)', 11)}</row>`,
+    makeRow(11, 'T&M', 'PS02 / P002 (Time & Expenses)', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 8, 8, 8),
+    makeRow(12, 'Fixed', 'PS01 / P001 (Fixed Price)', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 9, 9, 9),
+    makeRow(13, 'Periodic Service', 'PS06 / P003 (Periodic Service)', 'Resource-Based WP • Live Planned Revenue auto-fills in Col D (must be > 0)', 10, 10, 10),
+    makeRow(14, 'Usage based', 'PS07 / P002 (Usage-Based)', 'Service-Based WP only • Live Planned Revenue auto-fills in Col D (must be > 0)', 11, 11, 11),
     `<row r="15" ht="14" customHeight="1"/>`,
     `<row r="16" ht="26" customHeight="1">${inlineCell('A16', 'Live Excel Warning Color', 6)}${inlineCell('B16', 'Column Triggered', 6)}${inlineCell('C16', 'Meaning & How to Fix Before Upload', 6)}</row>`,
-    `<row r="17" ht="32" customHeight="1">${inlineCell('A17', 'RED Highlight (Error)', 17)}${inlineCell('B17', 'Assigned Work Packages (Col C)', 7)}${inlineCell('C17', 'Duplicate WP used on 2+ rows, WP already assigned in SAP, or WP type does not match Contract Type. SAP allows each WP in only ONE Billing Item.', 7)}</row>`,
-    `<row r="18" ht="28" customHeight="1">${inlineCell('A18', 'RED Highlight (Error)', 17)}${inlineCell('B18', 'Contract Type (Col B)', 7)}${inlineCell('C18', 'Rows sharing the same Billing Item number have different Contract Types, or an invalid Contract Type was entered.', 7)}</row>`,
-    `<row r="19" ht="32" customHeight="1">${inlineCell('A19', 'AMBER Highlight (Warning)', 18)}${inlineCell('B19', 'Planned Revenue (Auto) (Col D)', 7)}${inlineCell('C19', 'Billing Item total Planned Revenue is 0. Maintain billable demands or service revenue on the Work Package first (SAP rejects 0.00).', 7)}</row>`,
-    `<row r="20" ht="30" customHeight="1">${inlineCell('A20', 'GREEN Locked Row', 16)}${inlineCell('B20', 'Results Excel Re-upload', 7)}${inlineCell('C20', 'Rows with Status = Success are locked and skipped automatically on re-upload. Edit only Failed rows and re-upload the same file.', 7)}</row>`,
+    makeRow(17, 'RED Highlight (Error)', 'Assigned Work Packages (Col C)', 'Duplicate WP used on 2+ rows, WP already assigned in SAP, or WP type does not match Contract Type. SAP allows each WP in only ONE Billing Item.', 17, 7, 7),
+    makeRow(18, 'RED Highlight (Error)', 'Contract Type (Col B)', 'Rows sharing the same Billing Item number have different Contract Types, or an invalid Contract Type was entered.', 17, 7, 7),
+    makeRow(19, 'AMBER Highlight (Warning)', 'Planned Revenue (Auto) (Col D)', 'Billing Item total Planned Revenue is 0. Maintain billable demands or service revenue on the Work Package first (SAP rejects 0.00).', 18, 7, 7),
+    makeRow(20, 'GREEN Locked Row', 'Results Excel Re-upload', 'Rows with Status = Success are locked and skipped automatically on re-upload. Edit only Failed rows and re-upload the same file.', 16, 7, 7),
   ]
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -348,9 +401,9 @@ function buildLegendSheetXml(projectId: string, projectCurrency: string) {
   <sheetViews><sheetView workbookViewId="0"/></sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>
-    <col min="1" max="1" width="28" customWidth="1"/>
-    <col min="2" max="2" width="38" customWidth="1"/>
-    <col min="3" max="3" width="76" customWidth="1"/>
+    <col min="1" max="1" width="${colAWidth}" customWidth="1"/>
+    <col min="2" max="2" width="${colBWidth}" customWidth="1"/>
+    <col min="3" max="3" width="${colCWidth}" customWidth="1"/>
   </cols>
   <sheetData>${rowsXml.join('')}</sheetData>
   <mergeCells count="2">
@@ -430,14 +483,14 @@ function buildSampleDataSheetXml(resourceWps: BillingTemplateWorkPackage[], serv
 
 function buildWorkPackagesReferenceSheetXml(workPackages: BillingTemplateWorkPackage[], projectCurrency: string) {
   const headers = [
-    { label: 'S.No', width: 8 },
-    { label: 'WP ID', width: 20 },
+    { label: 'S.No', width: 10 },
+    { label: 'WP ID', width: 22 },
     { label: 'WP Name', width: 38 },
-    { label: 'WP Type', width: 18 },
-    { label: 'Billing Status', width: 28 },
-    { label: 'Dropdown Value', width: 46 },
-    { label: 'Planned Revenue', width: 20 },
-    { label: 'Project Currency', width: 18 },
+    { label: 'WP Type', width: 20 },
+    { label: 'Billing Status', width: 30 },
+    { label: 'Dropdown Value', width: 48 },
+    { label: 'Planned Revenue', width: 24 },
+    { label: 'Project Currency', width: 20 },
   ]
   const colTags = headers.map((h, i) => `<col min="${i + 1}" max="${i + 1}" width="${h.width}" customWidth="1"/>`).join('')
   const headerCells = headers.map((h, i) => inlineCell(`${columnLetter(i)}1`, h.label, 1)).join('')
@@ -449,6 +502,7 @@ function buildWorkPackagesReferenceSheetXml(workPackages: BillingTemplateWorkPac
       const serviceWp = isServiceWorkPackageType(wp.type, wp.name)
       const statusText = wp.assignedToItem ? `Assigned (Billing Item #${wp.assignedToItem})` : 'Available'
       const statusStyle = wp.assignedToItem ? 18 : 16
+      const dropdownLabel = formatBillingWorkPackageLabel(wp)
       const revenueCell = typeof wp.plannedRevenue === 'number' && Number.isFinite(wp.plannedRevenue)
         ? numberCell(`G${r}`, Math.round(wp.plannedRevenue * 100) / 100, 3)
         : numberCell(`G${r}`, 0, 3)
@@ -458,7 +512,7 @@ function buildWorkPackagesReferenceSheetXml(workPackages: BillingTemplateWorkPac
         inlineCell(`C${r}`, wp.name, 2),
         inlineCell(`D${r}`, serviceWp ? 'Service-Based' : 'Resource-Based', 2),
         inlineCell(`E${r}`, statusText, statusStyle),
-        inlineCell(`F${r}`, formatBillingWorkPackageLabel(wp), 2),
+        inlineCell(`F${r}`, dropdownLabel, 2),
         revenueCell,
         inlineCell(`H${r}`, projectCurrency, 2),
       ].join('')}</row>`
@@ -613,7 +667,7 @@ function buildBillingWorkbookInternal(input: BillingTemplateInput, resultRows?: 
     'xl/workbook.xml': encoder.encode(buildTemplateWorkbookXml(hiddenColumns)),
     'xl/_rels/workbook.xml.rels': encoder.encode(workbookRelsXml),
     'xl/styles.xml': encoder.encode(buildStylesXml()),
-    'xl/worksheets/sheet1.xml': encoder.encode(buildUploadDataSheetXml(sortedWps.length, resultRows)),
+    'xl/worksheets/sheet1.xml': encoder.encode(buildUploadDataSheetXml(sortedWps.length, resultRows, input.existingRows)),
     'xl/worksheets/sheet2.xml': encoder.encode(buildLegendSheetXml(projectId, projectCurrency)),
     'xl/worksheets/sheet3.xml': encoder.encode(buildSampleDataSheetXml(resourceWpObjs, serviceWpObjs)),
     'xl/worksheets/sheet4.xml': encoder.encode(buildWorkPackagesReferenceSheetXml(sortedWps, projectCurrency)),

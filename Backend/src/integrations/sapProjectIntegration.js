@@ -58,7 +58,11 @@ const SAP_PROJECT_READY_RETRY_DELAY_MS = Number(process.env.SAP_PROJECT_READY_RE
 
 function createTimeoutController(timeoutMs) {
 	const controller = new AbortController()
-	const timeout = setTimeout(() => controller.abort(new Error('timeout')), timeoutMs)
+	const timeout = setTimeout(() => {
+		const abortError = new Error('timeout')
+		abortError.name = 'AbortError'
+		controller.abort(abortError)
+	}, timeoutMs)
 	return {
 		signal: controller.signal,
 		clear: () => clearTimeout(timeout),

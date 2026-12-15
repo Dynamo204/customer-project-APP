@@ -663,7 +663,7 @@ export async function createWorkPackagesBatch(payload) {
 	const results = new Array(prepared.length)
 	// SAP serializes project-definition writes internally. Keep one batch active
 	// per project to avoid concurrent requests failing with project-definition errors.
-	const batchSize = 50
+	const batchSize = 15
 	const concurrency = 1
 	const batches = Array.from({ length: Math.ceil(prepared.length / batchSize) }, (_, index) => ({
 		start: index * batchSize,
@@ -842,7 +842,7 @@ export async function updateWorkPackagesBatch(payload) {
 			}
 		})
 		const results = new Array(prepared.length)
-		const batchSize = 50
+		const batchSize = 20
 		let stopReason = ''
 		for (let offset = 0; offset < prepared.length; offset += batchSize) {
 			const chunk = prepared.slice(offset, offset + batchSize)
@@ -931,6 +931,11 @@ export async function createDemandsBatch(payload) {
 			workPackageName: String(row?.workPackageName || '').trim(),
 			workPackageType: String(row?.workPackageType || '').trim(),
 		}
+		const isServiceWp = ['service', 'u'].includes(demand.workPackageType.toLowerCase())
+		if (isServiceWp) {
+			demand.billingControlCategory = 'Non-Billable'
+			demand.expenseRevenue = '0'
+		}
 		if (!demand.workPackageId || !demand.workPackageName) throw new Error(`Row ${index + 1}: a valid Work Package ID is required.`)
 		const type = String(demand.type || '').trim()
 		if (!['team', 'additional', 'expense'].includes(type)) throw new Error(`Row ${index + 1}: choose Role, Additional Resource, or Expense.`)
@@ -938,7 +943,7 @@ export async function createDemandsBatch(payload) {
 		if (type === 'team' && (!Number.isFinite(Number(demand.effort)) || Number(demand.effort) <= 0)) throw new Error(`Row ${index + 1}: planned effort must be greater than zero.`)
 		if (type === 'additional' && (!Number.isFinite(Number(demand.effort)) || Number(demand.effort) <= 0)) throw new Error(`Row ${index + 1}: quantity must be greater than zero.`)
 		if (type === 'expense' && (!String(demand.expenseCost || '').trim() || !Number.isFinite(Number(demand.expenseCost)) || Number(demand.expenseCost) <= 0)) throw new Error(`Row ${index + 1}: expense cost must be greater than zero.`)
-		if (type === 'expense' && String(demand.expenseRevenue || '').trim() && (!Number.isFinite(Number(demand.expenseRevenue)) || Number(demand.expenseRevenue) < 0)) throw new Error(`Row ${index + 1}: optional expense revenue must be zero or greater.`)
+		if (!isServiceWp && type === 'expense' && String(demand.expenseRevenue || '').trim() && (!Number.isFinite(Number(demand.expenseRevenue)) || Number(demand.expenseRevenue) < 0)) throw new Error(`Row ${index + 1}: optional expense revenue must be zero or greater.`)
 		if ((type === 'team' || type === 'additional') && !String(demand.deliveryServiceOrg || '').trim()) throw new Error(`Row ${index + 1}: delivery organization is required for this demand type.`)
 		return toDemandSapPayload(demand)
 	})

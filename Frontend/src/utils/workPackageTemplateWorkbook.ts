@@ -24,7 +24,8 @@ export type WorkPackageTemplateInput = {
 
 export type WorkPackageResultExportRow = {
   workPackageId: string
-  type: 'resource' | 'service'
+  type: 'resource' | 'service' | ''
+  rawType?: string
   name: string
   description: string
   startDate: string
@@ -121,7 +122,7 @@ function buildStylesXml(): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <numFmts count="1">
-    <numFmt numFmtId="164" formatCode="dd/mm/yyyy"/>
+    <numFmt numFmtId="164" formatCode="dd-mmm-yyyy"/>
   </numFmts>
   <fonts count="10">
     <font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>
@@ -139,7 +140,7 @@ function buildStylesXml(): string {
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF17365D"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFEDF7F6"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFDF8E7"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFEEF4FB"/></patternFill></fill>
@@ -174,19 +175,19 @@ function buildStylesXml(): string {
     <!-- 1: Header Navy (locked) -->
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <!-- 2: Gray Locked Text (existing A,F,G,H & new H) -->
-    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <!-- 3: Gray Locked Quantity (existing Service G - clean General format, no trailing dot) -->
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
     <!-- 4: Existing Resource Editable Text (B,C) -->
-    <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center"/><protection locked="0"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="0"/></xf>
     <!-- 5: Existing Resource Editable Date (D,E) -->
     <xf numFmtId="164" fontId="0" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="0"/></xf>
     <!-- 6: Existing Service Editable Text (B,C) -->
-    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center"/><protection locked="0"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="0"/></xf>
     <!-- 7: Existing Service Editable Date (D,E) -->
     <xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="0"/></xf>
     <!-- 8: New Row Editable Text (A,B,C,F) -->
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center"/><protection locked="0"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="0"/></xf>
     <!-- 9: New Row Editable Date (D,E) -->
     <xf numFmtId="164" fontId="0" fillId="0" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="0"/></xf>
     <!-- 10: New Row Editable Quantity (G - clean General format, no trailing dot) -->
@@ -211,7 +212,7 @@ function buildStylesXml(): string {
     <xf numFmtId="0" fontId="8" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
     <!-- 20: Result Status Unknown / Not attempted (locked) -->
     <xf numFmtId="0" fontId="9" fillId="9" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
-    <!-- 21: Result Reason Text (locked, light white #F2F2F2) -->
+    <!-- 21: Result Reason Text (locked, light white #F7F7F7) -->
     <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="left" vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <!-- 22: Light White Locked Date (Result sheet succeeded/unchanged rows D,E) -->
     <xf numFmtId="164" fontId="2" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
@@ -228,8 +229,8 @@ function buildStylesXml(): string {
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFEDF7F6"/><bgColor rgb="FFEDF7F6"/></patternFill></fill></dxf>
     <!-- dxfId 2: Invalid Date Warning Red (End Date < Start Date) -->
     <dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>
-    <!-- dxfId 3: Disabled / Not Applicable Light White #F2F2F2 (Resource Based F:G) -->
-    <dxf><font><color rgb="FF6B7280"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/><bgColor rgb="FFF2F2F2"/></patternFill></fill></dxf>
+    <!-- dxfId 3: Disabled / Not Applicable Light White #F7F7F7 (Resource Based F:G) -->
+    <dxf><font><color rgb="FF6B7280"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/><bgColor rgb="FFF7F7F7"/></patternFill></fill></dxf>
   </dxfs>
 </styleSheet>`
 }
@@ -264,12 +265,27 @@ function buildLegendSheetXml(input: WorkPackageTemplateInput): string {
   const startDisp = formatDisplayDate(input.projectStartDate)
   const endDisp = formatDisplayDate(input.projectEndDate)
   const existingCount = input.existingWorkPackages.length
+  const colAWidth = 24
+  const colBWidth = 30
+  const colCWidth = 96
+  const colDWidth = 6
+  const legendRowHeight = (cells: Array<[string, number]>, minHeight = 20) => {
+    const maxLines = cells.reduce((max, [text, width]) => {
+      const clean = String(text || '').trim()
+      if (!clean) return max
+      const charsPerLine = Math.max(14, Math.floor(width * 0.92))
+      const lines = clean.split(/\r?\n/).reduce((sum, seg) => sum + Math.max(1, Math.ceil(seg.trim().length / charsPerLine)), 0)
+      return Math.max(max, lines)
+    }, 1)
+    return Math.max(minHeight, maxLines * 15 + 8)
+  }
   const rows: string[] = []
 
+  const subtitle = `Existing work packages for this project are pre-loaded in "Upload Data". Light-white cells are locked (read-only). Edit Name, Description, Duration Start Date, Duration End Date (and Quantity for Service Based rows) on existing rows, or add new rows below them. (Project: ${input.projectId || 'Current Project'})`
   rows.push(`<row r="1" ht="30" customHeight="1">${strCell('A1', 'CUSTOMER PROJECT – WORK PACKAGE UPLOAD TEMPLATE', 11)}${strCell('B1', '', 11)}${strCell('C1', '', 11)}${strCell('D1', '', 11)}</row>`)
-  rows.push(`<row r="2" ht="28" customHeight="1">${strCell('A2', `Existing work packages for this project are pre-loaded in "Upload Data". Light-white cells are locked (read-only). Edit Name, Description, Duration Start Date, Duration End Date (and Quantity for Service Based rows) on existing rows, or add new rows below them. (Project: ${input.projectId || 'Current Project'})`, 12)}${strCell('B2', '', 12)}${strCell('C2', '', 12)}${strCell('D2', '', 12)}</row>`)
+  rows.push(`<row r="2" ht="${legendRowHeight([[subtitle, colAWidth + colBWidth + colCWidth + colDWidth]], 30)}" customHeight="1">${strCell('A2', subtitle, 12)}${strCell('B2', '', 12)}${strCell('C2', '', 12)}${strCell('D2', '', 12)}</row>`)
 
-  rows.push(`<row r="4" ht="22" customHeight="1">${strCell('A4', 'Project Details', 13)}${strCell('B4', 'Value', 13)}${strCell('C4', 'Rule', 13)}${strCell('D4', '', 13)}</row>`)
+  rows.push(`<row r="4" ht="24" customHeight="1">${strCell('A4', 'Project Details', 13)}${strCell('B4', 'Value', 13)}${strCell('C4', 'Rule', 13)}${strCell('D4', '', 13)}</row>`)
   const projectInfo: Array<[string, string, string]> = [
     ['Project ID', input.projectId || '—', 'Live SAP project linked to this template'],
     ['Project Name', input.projectName || '—', 'Current project name'],
@@ -280,28 +296,36 @@ function buildLegendSheetXml(input: WorkPackageTemplateInput): string {
   ]
   projectInfo.forEach(([label, val, rule], idx) => {
     const r = 5 + idx
-    rows.push(`<row r="${r}" ht="20" customHeight="1">${strCell(`A${r}`, label, 14)}${strCell(`B${r}`, val, 14)}${strCell(`C${r}`, rule, 14)}${strCell(`D${r}`, '', 14)}</row>`)
+    const ht = legendRowHeight([[label, colAWidth], [val, colBWidth], [rule, colCWidth]], 24)
+    rows.push(`<row r="${r}" ht="${ht}" customHeight="1">${strCell(`A${r}`, label, 14)}${strCell(`B${r}`, val, 14)}${strCell(`C${r}`, rule, 14)}${strCell(`D${r}`, '', 14)}</row>`)
   })
 
-  rows.push(`<row r="12" ht="22" customHeight="1">${strCell('A12', 'Colour', 13)}${strCell('B12', 'Meaning', 13)}${strCell('C12', 'Editable / Locked Columns in Upload Data', 13)}${strCell('D12', '', 13)}</row>`)
-  rows.push(`<row r="13" ht="24" customHeight="1">${strCell('A13', 'Light Aqua', 15)}${strCell('B13', WP_TYPE_RESOURCE, 14)}${strCell('C13', 'New rows: A:E highlighted light aqua; Service (F) and Quantity (G) are light white and blocked. Existing rows: B:E editable.', 14)}${strCell('D13', '', 14)}</row>`)
-  rows.push(`<row r="14" ht="24" customHeight="1">${strCell('A14', 'Light Yellow', 16)}${strCell('B14', WP_TYPE_SERVICE, 14)}${strCell('C14', 'New rows: A:G highlighted light yellow (Service dropdown & Quantity enabled and required). Existing rows: B:E and Quantity (G) editable.', 14)}${strCell('D14', '', 14)}</row>`)
-  rows.push(`<row r="15" ht="28" customHeight="1">${strCell('A15', 'Light White (Locked)', 17)}${strCell('B15', 'Read-Only / Not Applicable', 14)}${strCell('C15', 'Existing Resource rows: A, F, G, H locked. Existing Service rows: A, F, H locked (Quantity G is editable). New Resource Based rows: F, G, H blocked.', 14)}${strCell('D15', '', 14)}</row>`)
+  rows.push(`<row r="12" ht="24" customHeight="1">${strCell('A12', 'Colour', 13)}${strCell('B12', 'Meaning', 13)}${strCell('C12', 'Editable / Locked Columns in Upload Data', 13)}${strCell('D12', '', 13)}</row>`)
+  const colorGuide: Array<[number, string, number, string, string]> = [
+    [13, 'Light Aqua', 15, WP_TYPE_RESOURCE, 'New rows: A:E highlighted light aqua; Service (F) and Quantity (G) are light white and blocked. Existing rows: B:E editable.'],
+    [14, 'Light Yellow', 16, WP_TYPE_SERVICE, 'New rows: A:G highlighted light yellow (Service dropdown & Quantity enabled and required). Existing rows: B:E and Quantity (G) editable.'],
+    [15, 'Light White (Locked)', 17, 'Read-Only / Not Applicable', 'Existing Resource rows: A, F, G, H locked. Existing Service rows: A, F, H locked (Quantity G is editable). New Resource Based rows: F, G, H blocked.'],
+  ]
+  colorGuide.forEach(([r, label, swatchStyle, meaning, desc]) => {
+    const ht = legendRowHeight([[label, colAWidth], [meaning, colBWidth], [desc, colCWidth]], 28)
+    rows.push(`<row r="${r}" ht="${ht}" customHeight="1">${strCell(`A${r}`, label, swatchStyle)}${strCell(`B${r}`, meaning, 14)}${strCell(`C${r}`, desc, 14)}${strCell(`D${r}`, '', 14)}</row>`)
+  })
 
-  rows.push(`<row r="17" ht="22" customHeight="1">${strCell('A17', 'Column', 13)}${strCell('B17', 'Field Name', 13)}${strCell('C17', 'Validation & Rules', 13)}${strCell('D17', '', 13)}</row>`)
+  rows.push(`<row r="17" ht="24" customHeight="1">${strCell('A17', 'Column', 13)}${strCell('B17', 'Field Name', 13)}${strCell('C17', 'Validation & Rules', 13)}${strCell('D17', '', 13)}</row>`)
   const fieldRules: Array<[string, string, string]> = [
     ['Col A', 'Work Package Type', 'Required for new rows. Choose "Resource Based (Time)" or "Service Based (Unit)" from dropdown. Locked for existing rows.'],
     ['Col B', 'Name', 'Required. Editable for both existing and new work packages. Duplicate new names are not allowed.'],
     ['Col C', 'Description', 'Optional. Editable for both existing and new work packages.'],
-    ['Col D', 'Duration Start Date', `Required (DD/MM/YYYY — enter manually). Must be between ${startDisp} and ${endDisp}, on or before End Date.`],
-    ['Col E', 'Duration End Date', `Required (DD/MM/YYYY — enter manually). Must be between Start Date and ${endDisp} (highlighted RED if before Start Date).`],
+    ['Col D', 'Duration Start Date', `Required (enter in DD-MMM-YYYY format, e.g. 25-Dec-2026, or YYYY-MM-DD). Must be between ${startDisp} and ${endDisp}, on or before End Date.`],
+    ['Col E', 'Duration End Date', `Required (enter in DD-MMM-YYYY format, e.g. 25-Dec-2026, or YYYY-MM-DD). Must be between Start Date and ${endDisp} (highlighted RED if before Start Date).`],
     ['Col F', 'Service', 'Enabled ONLY for new Service Based (Unit) rows (live SAP service list). Blocked and grayed out for Resource Based rows. Locked for existing rows.'],
     ['Col G', 'Quantity', 'Enabled for Service Based (Unit) rows — both new and existing (positive number, max 3 decimal places). Blocked and locked for Resource Based rows.'],
     ['Col H', 'Work Package ID', 'Read-only. Populated for existing SAP work packages; left blank for new rows (auto-assigned by SAP on upload).'],
   ]
   fieldRules.forEach(([col, field, rule], idx) => {
     const r = 18 + idx
-    rows.push(`<row r="${r}" ht="24" customHeight="1">${strCell(`A${r}`, col, 14)}${strCell(`B${r}`, field, 14)}${strCell(`C${r}`, rule, 14)}${strCell(`D${r}`, '', 14)}</row>`)
+    const ht = legendRowHeight([[col, colAWidth], [field, colBWidth], [rule, colCWidth]], 26)
+    rows.push(`<row r="${r}" ht="${ht}" customHeight="1">${strCell(`A${r}`, col, 14)}${strCell(`B${r}`, field, 14)}${strCell(`C${r}`, rule, 14)}${strCell(`D${r}`, '', 14)}</row>`)
   })
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -310,10 +334,10 @@ function buildLegendSheetXml(input: WorkPackageTemplateInput): string {
   <sheetViews><sheetView showGridLines="0" workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>
   <sheetFormatPr defaultRowHeight="20"/>
   <cols>
-    <col min="1" max="1" width="24" customWidth="1"/>
-    <col min="2" max="2" width="30" customWidth="1"/>
-    <col min="3" max="3" width="88" customWidth="1"/>
-    <col min="4" max="4" width="6" customWidth="1"/>
+    <col min="1" max="1" width="${colAWidth}" customWidth="1"/>
+    <col min="2" max="2" width="${colBWidth}" customWidth="1"/>
+    <col min="3" max="3" width="${colCWidth}" customWidth="1"/>
+    <col min="4" max="4" width="${colDWidth}" customWidth="1"/>
   </cols>
   <sheetData>${rows.join('')}</sheetData>
   <mergeCells count="2">
@@ -341,10 +365,12 @@ function buildSampleDataSheetXml(input: WorkPackageTemplateInput): string {
   ]
   const headerCells = headers.map((h, i) => strCell(`${colLetter(i)}1`, h, 1)).join('')
 
+  const r2Name = 'Developer (Existing - Editable)'
+  const r2Desc = 'Existing resource work package example'
   const row2 = [
     strCell('A2', WP_TYPE_RESOURCE, 2),
-    strCell('B2', 'Developer (Existing - Editable)', 4),
-    strCell('C2', 'Existing resource work package example', 4),
+    strCell('B2', r2Name, 4),
+    strCell('C2', r2Desc, 4),
     dateCell('D2', startIso, 5),
     dateCell('E2', endIso, 5),
     strCell('F2', '', 2),
@@ -352,10 +378,12 @@ function buildSampleDataSheetXml(input: WorkPackageTemplateInput): string {
     strCell('H2', `${projPrefix}.1.1`, 2),
   ].join('')
 
+  const r3Name = 'Managed Service (Existing - Editable)'
+  const r3Desc = 'Existing service work package example'
   const row3 = [
     strCell('A3', WP_TYPE_SERVICE, 2),
-    strCell('B3', 'Managed Service (Existing - Editable)', 6),
-    strCell('C3', 'Existing service work package example', 6),
+    strCell('B3', r3Name, 6),
+    strCell('C3', r3Desc, 6),
     dateCell('D3', startIso, 7),
     dateCell('E3', endIso, 7),
     strCell('F3', sampleService, 2),
@@ -363,10 +391,12 @@ function buildSampleDataSheetXml(input: WorkPackageTemplateInput): string {
     strCell('H3', `${projPrefix}.1.2`, 2),
   ].join('')
 
+  const r4Name = 'QA Automation (New)'
+  const r4Desc = 'New resource work package - leave Col H blank'
   const row4 = [
     strCell('A4', WP_TYPE_RESOURCE, 4),
-    strCell('B4', 'QA Automation (New)', 4),
-    strCell('C4', 'New resource work package - leave Col H blank', 4),
+    strCell('B4', r4Name, 4),
+    strCell('C4', r4Desc, 4),
     dateCell('D4', startIso, 5),
     dateCell('E4', endIso, 5),
     strCell('F4', '', 2),
@@ -374,10 +404,12 @@ function buildSampleDataSheetXml(input: WorkPackageTemplateInput): string {
     strCell('H4', '', 2),
   ].join('')
 
+  const r5Name = 'Cloud Support (New)'
+  const r5Desc = 'New service work package - leave Col H blank'
   const row5 = [
     strCell('A5', WP_TYPE_SERVICE, 6),
-    strCell('B5', 'Cloud Support (New)', 6),
-    strCell('C5', 'New service work package - leave Col H blank', 6),
+    strCell('B5', r5Name, 6),
+    strCell('C5', r5Desc, 6),
     dateCell('D5', startIso, 7),
     dateCell('E5', endIso, 7),
     strCell('F5', sampleService, 6),
@@ -394,22 +426,22 @@ function buildSampleDataSheetXml(input: WorkPackageTemplateInput): string {
       <selection pane="bottomLeft" activeCell="A2" sqref="A2"/>
     </sheetView>
   </sheetViews>
-  <sheetFormatPr defaultRowHeight="20"/>
+  <sheetFormatPr defaultRowHeight="22"/>
   <cols>
-    <col min="1" max="1" width="34" customWidth="1"/>
-    <col min="2" max="2" width="32" customWidth="1"/>
-    <col min="3" max="3" width="42" customWidth="1"/>
+    <col min="1" max="1" width="30" customWidth="1"/>
+    <col min="2" max="2" width="34" customWidth="1"/>
+    <col min="3" max="3" width="44" customWidth="1"/>
     <col min="4" max="5" width="22" customWidth="1"/>
     <col min="6" max="6" width="28" customWidth="1"/>
-    <col min="7" max="7" width="14" customWidth="1"/>
+    <col min="7" max="7" width="16" customWidth="1"/>
     <col min="8" max="8" width="22" customWidth="1"/>
   </cols>
   <sheetData>
-    <row r="1" ht="28" customHeight="1">${headerCells}</row>
-    <row r="2" ht="21" customHeight="1">${row2}</row>
-    <row r="3" ht="21" customHeight="1">${row3}</row>
-    <row r="4" ht="21" customHeight="1">${row4}</row>
-    <row r="5" ht="21" customHeight="1">${row5}</row>
+    <row r="1" ht="30" customHeight="1">${headerCells}</row>
+    <row r="2" ht="22" customHeight="1">${row2}</row>
+    <row r="3" ht="22" customHeight="1">${row3}</row>
+    <row r="4" ht="22" customHeight="1">${row4}</row>
+    <row r="5" ht="22" customHeight="1">${row5}</row>
   </sheetData>
   <autoFilter ref="A1:H5"/>
 </worksheet>`
@@ -421,7 +453,6 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
   const totalRows = Math.max(MAX_UPLOAD_ROWS, existingCount + 100)
   const newStartRow = existingCount + 2
   const hasServices = serviceCount > 0
-  const serviceRangeRef = `'Dropdown Values'!$B$2:$B$${serviceCount + 1}`
 
   const startDisp = formatDisplayDate(input.projectStartDate)
   const endDisp = formatDisplayDate(input.projectEndDate)
@@ -440,7 +471,7 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
   ]
 
   const rowsXml: string[] = []
-  rowsXml.push(`<row r="1" ht="28" customHeight="1">${headers.map((h, i) => strCell(`${colLetter(i)}1`, h, 1)).join('')}</row>`)
+  rowsXml.push(`<row r="1" ht="30" customHeight="1">${headers.map((h, i) => strCell(`${colLetter(i)}1`, h, 1)).join('')}</row>`)
 
   const existingServiceRows: number[] = []
   existing.forEach((wp, idx) => {
@@ -460,7 +491,7 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
       isService && qtyNum !== null ? numCell(`G${r}`, qtyNum, 23) : strCell(`G${r}`, isService ? wp.unitQuantity : '', isService ? 23 : 2),
       strCell(`H${r}`, wp.id, 2),
     ].join('')
-    rowsXml.push(`<row r="${r}" ht="21" customHeight="1">${cells}</row>`)
+    rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${cells}</row>`)
   })
 
   for (let r = newStartRow; r <= totalRows; r += 1) {
@@ -474,7 +505,7 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
       strCell(`G${r}`, '', 10),
       strCell(`H${r}`, '', 2),
     ].join('')
-    rowsXml.push(`<row r="${r}" ht="21" customHeight="1">${cells}</row>`)
+    rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${cells}</row>`)
   }
 
   const endDateWarningCf = `<conditionalFormatting sqref="E2:E${totalRows}">
@@ -498,10 +529,10 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
   if (newStartRow <= totalRows) {
     validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Work Package Type" error="Select Resource Based (Time) or Service Based (Unit) from the dropdown." sqref="A${newStartRow}:A${totalRows}"><formula1>WP_Types</formula1></dataValidation>`)
   }
-  validations.push(`<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Start Date" error="Use DD/MM/YYYY format. Start Date must be between ${escXml(startDisp)} and ${escXml(endDisp)}." sqref="D2:D${totalRows}"><formula1>${startFormula}</formula1><formula2>IF(ISNUMBER(E2),MIN(E2,${endFormula}),${endFormula})</formula2></dataValidation>`)
-  validations.push(`<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid End Date" error="Use DD/MM/YYYY format. End Date must be on or after Start Date (up to ${escXml(endDisp)})." sqref="E2:E${totalRows}"><formula1>IF(ISNUMBER(D2),MAX(D2,${startFormula}),${startFormula})</formula1><formula2>${endFormula}</formula2></dataValidation>`)
+  validations.push(`<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Start Date" error="Use DD-MMM-YYYY (e.g. 25-Dec-2026) or YYYY-MM-DD. Start Date must be between ${escXml(startDisp)} and ${escXml(endDisp)}." sqref="D2:D${totalRows}"><formula1>${startFormula}</formula1><formula2>IF(ISNUMBER(E2),MIN(E2,${endFormula}),${endFormula})</formula2></dataValidation>`)
+  validations.push(`<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid End Date" error="Use DD-MMM-YYYY (e.g. 25-Dec-2026) or YYYY-MM-DD. End Date must be on or after Start Date (up to ${escXml(endDisp)})." sqref="E2:E${totalRows}"><formula1>IF(ISNUMBER(D2),MAX(D2,${startFormula}),${startFormula})</formula1><formula2>${endFormula}</formula2></dataValidation>`)
   if (newStartRow <= totalRows && hasServices) {
-    validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Service Not Allowed / Invalid" error="Service is allowed ONLY for Service Based (Unit) rows. Leave blank for Resource Based (Time)." sqref="F${newStartRow}:F${totalRows}"><formula1>INDIRECT(IF($A${newStartRow}="${WP_TYPE_SERVICE}","${serviceRangeRef}",""))</formula1></dataValidation>`)
+    validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Service Not Allowed / Invalid" error="Service is allowed ONLY for Service Based (Unit) rows. Leave blank for Resource Based (Time)." sqref="F${newStartRow}:F${totalRows}"><formula1>IF($A${newStartRow}="${WP_TYPE_SERVICE}",WP_Services,WP_Empty)</formula1></dataValidation>`)
   }
   if (existingServiceRows.length > 0) {
     const firstExistingSvcRow = existingServiceRows[0]
@@ -521,21 +552,21 @@ function buildUploadDataSheetXml(input: WorkPackageTemplateInput, serviceCount: 
       <selection pane="bottomLeft" activeCell="B2" sqref="B2"/>
     </sheetView>
   </sheetViews>
-  <sheetFormatPr defaultRowHeight="21"/>
+  <sheetFormatPr defaultRowHeight="22"/>
   <cols>
-    <col min="1" max="1" width="34" customWidth="1"/>
-    <col min="2" max="2" width="26" customWidth="1"/>
-    <col min="3" max="3" width="32" customWidth="1"/>
+    <col min="1" max="1" width="30" customWidth="1"/>
+    <col min="2" max="2" width="30" customWidth="1"/>
+    <col min="3" max="3" width="42" customWidth="1"/>
     <col min="4" max="5" width="22" customWidth="1"/>
     <col min="6" max="6" width="28" customWidth="1"/>
-    <col min="7" max="7" width="15" customWidth="1"/>
+    <col min="7" max="7" width="16" customWidth="1"/>
     <col min="8" max="8" width="22" customWidth="1"/>
   </cols>
   <sheetData>${rowsXml.join('')}</sheetData>
   <sheetProtection sheet="1" objects="1" scenarios="1" formatColumns="0" formatRows="0" sort="0" autoFilter="0"/>
   <autoFilter ref="A1:H${totalRows}"/>
   ${conditionalFormattingXml}
-  <dataValidations count="${validations.length}">${validations.join('')}</dataValidations>
+  ${validations.length ? `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>` : ''}
 </worksheet>`
 }
 
@@ -546,7 +577,6 @@ function buildResultUploadDataSheetXml(
 ): string {
   const totalRows = Math.max(rows.length + 1, 2)
   const hasServices = serviceCount > 0
-  const serviceRangeRef = `'Dropdown Values'!$B$2:$B$${serviceCount + 1}`
   const startDisp = formatDisplayDate(input.projectStartDate)
   const endDisp = formatDisplayDate(input.projectEndDate)
   const startFormula = dateFormula(input.projectStartDate, { year: 2000, month: 1, day: 1 })
@@ -575,19 +605,21 @@ function buildResultUploadDataSheetXml(
   rows.forEach((row, idx) => {
     const r = idx + 2
     const isService = row.type === 'service'
+    const isResource = row.type === 'resource'
+    const typeCellLabel = isService ? WP_TYPE_SERVICE : isResource ? WP_TYPE_RESOURCE : (row.rawType || '')
     const normStatus = (row.status || '').trim().toLowerCase()
     const isCompletedRow = normStatus === 'success' || normStatus === 'updated' || normStatus === 'unchanged'
     const isExisting = Boolean(row.isExisting || (row.workPackageId && normStatus !== 'failed'))
     if (!isExisting && !isCompletedRow) {
       editableNewRows.push(r)
-      if (isService) editableServiceDropdownRows.push(r)
+      editableServiceDropdownRows.push(r)
     }
     if (!isCompletedRow && (isService || !isExisting)) {
       editableQtyRows.push(r)
     }
-    const textStyle = isCompletedRow ? 2 : (isService ? 6 : 4)
-    const dateStyle = isCompletedRow ? 22 : (isService ? 7 : 5)
-    const qtyNum = isService ? formatQuantityNumber(row.unitQuantity) : null
+    const textStyle = isCompletedRow ? 2 : (isService ? 6 : isResource ? 4 : 8)
+    const dateStyle = isCompletedRow ? 22 : (isService ? 7 : isResource ? 5 : 9)
+    const qtyNum = (!isResource || !isCompletedRow) ? formatQuantityNumber(row.unitQuantity) : null
     const statusStyle = isCompletedRow
       ? 18
       : normStatus === 'failed'
@@ -600,17 +632,20 @@ function buildResultUploadDataSheetXml(
         : isExisting
           ? 2
           : 10
+    const serviceCellStyle = (isExisting || isCompletedRow) ? 2 : textStyle
+    const exportServiceVal = isResource && isCompletedRow ? '' : row.service
+    const exportQtyVal = isResource && isCompletedRow ? '' : row.unitQuantity
 
     const cells = [
-      strCell(`A${r}`, isService ? WP_TYPE_SERVICE : WP_TYPE_RESOURCE, (isExisting || isCompletedRow) ? 2 : textStyle),
+      strCell(`A${r}`, typeCellLabel, (isExisting || isCompletedRow) ? 2 : textStyle),
       strCell(`B${r}`, row.name, textStyle),
       strCell(`C${r}`, row.description || '', textStyle),
       dateCell(`D${r}`, row.startDate, dateStyle),
       dateCell(`E${r}`, row.endDate, dateStyle),
-      strCell(`F${r}`, isService ? row.service : '', (isExisting || isCompletedRow) ? 2 : (isService ? textStyle : 2)),
-      isService && qtyNum !== null
+      strCell(`F${r}`, exportServiceVal, serviceCellStyle),
+      exportQtyVal && qtyNum !== null
         ? numCell(`G${r}`, qtyNum, qtyCellStyle)
-        : strCell(`G${r}`, isService ? row.unitQuantity : '', qtyCellStyle),
+        : strCell(`G${r}`, exportQtyVal, qtyCellStyle),
       strCell(`H${r}`, row.workPackageId || '', 2),
       strCell(`I${r}`, row.status || '', statusStyle),
       strCell(`J${r}`, row.reason || '', 21),
@@ -623,12 +658,12 @@ function buildResultUploadDataSheetXml(
     validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Work Package Type" error="Select Resource Based (Time) or Service Based (Unit) from the dropdown." sqref="${editableNewRows.map(r => `A${r}`).join(' ')}"><formula1>WP_Types</formula1></dataValidation>`)
   }
   validations.push(
-    `<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Start Date" error="Use DD/MM/YYYY format. Start Date must be between ${escXml(startDisp)} and ${escXml(endDisp)}." sqref="D2:D${totalRows}"><formula1>${startFormula}</formula1><formula2>IF(ISNUMBER(E2),MIN(E2,${endFormula}),${endFormula})</formula2></dataValidation>`,
-    `<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid End Date" error="Use DD/MM/YYYY format. End Date must be on or after Start Date (up to ${escXml(endDisp)})." sqref="E2:E${totalRows}"><formula1>IF(ISNUMBER(D2),MAX(D2,${startFormula}),${startFormula})</formula1><formula2>${endFormula}</formula2></dataValidation>`,
+    `<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Start Date" error="Use DD-MMM-YYYY (e.g. 25-Dec-2026) or YYYY-MM-DD. Start Date must be between ${escXml(startDisp)} and ${escXml(endDisp)}." sqref="D2:D${totalRows}"><formula1>${startFormula}</formula1><formula2>IF(ISNUMBER(E2),MIN(E2,${endFormula}),${endFormula})</formula2></dataValidation>`,
+    `<dataValidation type="date" operator="between" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid End Date" error="Use DD-MMM-YYYY (e.g. 25-Dec-2026) or YYYY-MM-DD. End Date must be on or after Start Date (up to ${escXml(endDisp)})." sqref="E2:E${totalRows}"><formula1>IF(ISNUMBER(D2),MAX(D2,${startFormula}),${startFormula})</formula1><formula2>${endFormula}</formula2></dataValidation>`,
   )
   if (hasServices && editableServiceDropdownRows.length > 0) {
     const firstSvcRow = editableServiceDropdownRows[0]
-    validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Service Not Allowed / Invalid" error="Service is allowed ONLY for Service Based (Unit) rows. Leave blank for Resource Based (Time)." sqref="${editableServiceDropdownRows.map(r => `F${r}`).join(' ')}"><formula1>INDIRECT(IF($A${firstSvcRow}="${WP_TYPE_SERVICE}","${serviceRangeRef}",""))</formula1></dataValidation>`)
+    validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Service Not Allowed / Invalid" error="Service is allowed ONLY for Service Based (Unit) rows. Leave blank for Resource Based (Time)." sqref="${editableServiceDropdownRows.map(r => `F${r}`).join(' ')}"><formula1>IF($A${firstSvcRow}="${WP_TYPE_SERVICE}",WP_Services,WP_Empty)</formula1></dataValidation>`)
   }
   if (editableQtyRows.length > 0) {
     const firstQtyRow = editableQtyRows[0]
@@ -646,15 +681,15 @@ function buildResultUploadDataSheetXml(
   </sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>
-    <col min="1" max="1" width="34" customWidth="1"/>
-    <col min="2" max="2" width="26" customWidth="1"/>
-    <col min="3" max="3" width="32" customWidth="1"/>
+    <col min="1" max="1" width="30" customWidth="1"/>
+    <col min="2" max="2" width="30" customWidth="1"/>
+    <col min="3" max="3" width="42" customWidth="1"/>
     <col min="4" max="5" width="22" customWidth="1"/>
     <col min="6" max="6" width="28" customWidth="1"/>
-    <col min="7" max="7" width="15" customWidth="1"/>
+    <col min="7" max="7" width="16" customWidth="1"/>
     <col min="8" max="8" width="22" customWidth="1"/>
     <col min="9" max="9" width="16" customWidth="1"/>
-    <col min="10" max="10" width="48" customWidth="1"/>
+    <col min="10" max="10" width="50" customWidth="1"/>
   </cols>
   <sheetData>${rowsXml.join('')}</sheetData>
   <sheetProtection sheet="1" objects="1" scenarios="1" formatColumns="0" formatRows="0" sort="0" autoFilter="0"/>
@@ -671,7 +706,7 @@ function buildResultUploadDataSheetXml(
   <conditionalFormatting sqref="A2:G${totalRows}">
     <cfRule type="expression" dxfId="0" priority="4" stopIfTrue="1"><formula>AND($H2="",$I2&lt;&gt;"Success",$I2&lt;&gt;"Updated",$I2&lt;&gt;"Unchanged",$A2="${WP_TYPE_SERVICE}")</formula></cfRule>
   </conditionalFormatting>
-  <dataValidations count="${validations.length}">${validations.join('')}</dataValidations>
+  ${validations.length ? `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>` : ''}
 </worksheet>`
 }
 
