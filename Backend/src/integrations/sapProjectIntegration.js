@@ -2027,7 +2027,7 @@ export const sapProjectIntegration = {
 
 	async getProjectSalesOrderSummary(projectId) {
 		const safeProjectId = toSafeODataString(projectId)
-		if (!safeProjectId) return { salesOrderId: '', existingItemNumbers: [] }
+		if (!safeProjectId) return { salesOrderId: '', existingItemNumbers: [], assignedWorkPackageIds: [] }
 		const query = new URLSearchParams({
 			$filter: `CustomerProject eq '${safeProjectId}'`,
 			$expand: 'to_CustProjSlsOrdItem',
@@ -2036,7 +2036,7 @@ export const sapProjectIntegration = {
 		})
 		const orders = normalizeODataCollection(await fetchJson(`${CUSTOMER_PROJECT_SALES_ORDER_URL}?${query.toString()}`))
 		const order = orders.find(entry => String(entry.CustomerProject || entry.ProjectID || entry.Project || '').trim().toUpperCase() === safeProjectId.toUpperCase())
-		if (!order) return { salesOrderId: '', existingItemNumbers: [] }
+		if (!order) return { salesOrderId: '', existingItemNumbers: [], assignedWorkPackageIds: [] }
 		const salesOrderId = String(order.SalesOrder || '').trim()
 		let items = normalizeODataCollection(order.to_CustProjSlsOrdItem)
 		const itemsUri = order.to_CustProjSlsOrdItem?.__deferred?.uri
@@ -2046,7 +2046,20 @@ export const sapProjectIntegration = {
 		const existingItemNumbers = items
 			.map(entry => Number(String(entry.SalesOrderItem || '').trim()))
 			.filter(num => Number.isInteger(num) && num > 0)
-		return { salesOrderId, existingItemNumbers }
+		const wpLists = await Promise.all(items.map(async entry => {
+			let wps = normalizeODataCollection(entry.to_CustProjSlsOrdItemWorkPckg)
+			const wpsUri = entry.to_CustProjSlsOrdItemWorkPckg?.__deferred?.uri
+			if (!wps.length && wpsUri) {
+				try {
+					wps = normalizeODataCollection(await fetchJson(new URL(wpsUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()))
+				} catch {
+					return []
+				}
+			}
+			return wps.map(wp => String(wp.WorkPackage || wp.WorkPackageID || '').trim()).filter(Boolean)
+		}))
+		const assignedWorkPackageIds = [...new Set(wpLists.flat())]
+		return { salesOrderId, existingItemNumbers, assignedWorkPackageIds }
 	},
 
 	async createBillingItemsBatch(items) {
@@ -2710,11 +2723,21 @@ export const sapProjectIntegration = {
 				let reason = httpStatus?.[2]?.trim() || ''
 				const jsonStart = part.indexOf('{')
 				if (jsonStart >= 0) {
-					try {
-						const parsed = JSON.parse(part.slice(jsonStart, part.lastIndexOf('}') + 1))
-						const message = parsed?.error?.message
-						reason = typeof message === 'string' ? message : message?.value || parsed?.message || reason
-					} catch { /* Retain the HTTP status text if SAP did not return a JSON error body. */ }
+					let depth = 0; let quoted = false; let escaped = false; let jsonEnd = -1
+					for (let cursor = jsonStart; cursor < part.length; cursor += 1) {
+						const char = part[cursor]
+						if (quoted) { if (escaped) escaped = false; else if (char === '\\') escaped = true; else if (char === '"') quoted = false; continue }
+						if (char === '"') quoted = true
+						else if (char === '{') depth += 1
+						else if (char === '}' && --depth === 0) { jsonEnd = cursor + 1; break }
+					}
+					if (jsonEnd > jsonStart) {
+						try {
+							const parsed = JSON.parse(part.slice(jsonStart, jsonEnd))
+							const message = parsed?.error?.message
+							reason = typeof message === 'string' ? message : message?.value || parsed?.message || reason
+						} catch { /* Retain the HTTP status text if SAP did not return a JSON error body. */ }
+					}
 				}
 				if (!reason && code >= 400) reason = part.match(/<message[^>]*>([\s\S]*?)<\/message>/i)?.[1]?.replace(/<[^>]+>/g, '').trim() || ''
 				results[index] = {

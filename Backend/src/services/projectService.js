@@ -643,12 +643,14 @@ export async function createWorkPackagesBatch(payload) {
 	if (!projectId || !rows.length) throw new Error('Project ID and at least one work package are required.')
 	return withWorkPackageBatchQueue(projectId, async () => {
 	// Always read live next WorkPackageID from SAP to prevent stale cache collisions or skipped IDs.
+	let workItemsLoadError = ''
 	const [initialNextId, availableWorkItemRecords] = await Promise.all([
 		sapProjectIntegration.generateWorkPackageId(projectId),
 		payload?.assignAllWorkItems === false
 			? Promise.resolve([])
 			: sapProjectIntegration.getWorkPackageWorkItems().catch(error => {
-				console.warn(`[SAP] Could not load work items for bulk work package creation on ${projectId}: ${error?.message || error}`)
+				workItemsLoadError = error?.message || 'Could not load SAP work items.'
+				console.warn(`[SAP] Could not load work items for bulk work package creation on ${projectId}: ${workItemsLoadError}`)
 				return []
 			}),
 	])
@@ -700,7 +702,9 @@ export async function createWorkPackagesBatch(payload) {
 				batch.items.forEach((item, index) => {
 					results[batch.start + index] = outcomes[index] || { status: 'unknown', reason: 'SAP did not return a result for this row; verify in SAP before retrying.' }
 				})
-				if (outcomes.some(outcome => outcome?.status === 'failed' && /unable to read details of project definition/i.test(outcome.reason || ''))) {
+				if (outcomes.some(outcome => outcome?.status === 'unknown')) {
+					stopReason = 'The previous SAP batch returned an unconfirmed result. Remaining rows were not sent.'
+				} else if (outcomes.some(outcome => outcome?.status === 'failed' && /unable to read details of project definition/i.test(outcome.reason || ''))) {
 					stopReason = 'SAP could not read the project definition. Remaining rows were not sent.'
 				}
 			} catch (error) {
@@ -767,7 +771,7 @@ export async function createWorkPackagesBatch(payload) {
 	}
 
 	return results.map((result, index) => {
-		const failedWorkItems = failedWorkItemsByRow.get(index) || []
+		const failedWorkItems = failedWorkItemsByRow.get(index) || (result?.status === 'success' && workItemsLoadError ? [`ALL (${workItemsLoadError})`] : [])
 		return {
 			...result,
 			workPackageId: prepared[index].WorkPackageID,
@@ -1270,6 +1274,7 @@ export async function createBillingItemsBatch(payload) {
 	const prepared = []
 
 	const seenWorkPackagesInBatch = new Set()
+	const assignedWorkPackagesInSap = new Set((summary.assignedWorkPackageIds || []).map(wpId => String(wpId || '').trim().toUpperCase()).filter(Boolean))
 
 	for (let index = 0; index < rawItems.length; index += 1) {
 		const entry = rawItems[index] || {}
@@ -1290,6 +1295,11 @@ export async function createBillingItemsBatch(payload) {
 			results[index] = { status: 'failed', reason: `Work Package ${foreignWp} does not belong to project ${projectId}.`, salesOrderItem: '', rawStatus: 400 }
 			continue
 		}
+		const alreadyAssignedWp = workPackageIds.find(wpId => assignedWorkPackagesInSap.has(wpId.toUpperCase()))
+		if (alreadyAssignedWp) {
+			results[index] = { status: 'failed', reason: `Work Package ${alreadyAssignedWp} is already assigned to an existing billing item in SAP.`, salesOrderItem: '', rawStatus: 400 }
+			continue
+		}
 		const duplicateWp = workPackageIds.find(wpId => seenWorkPackagesInBatch.has(wpId.toUpperCase()))
 		if (duplicateWp) {
 			results[index] = { status: 'failed', reason: `Work Package ${duplicateWp} is duplicated across multiple billing items in this upload.`, salesOrderItem: '', rawStatus: 400 }
@@ -1298,8 +1308,8 @@ export async function createBillingItemsBatch(payload) {
 		workPackageIds.forEach(wpId => seenWorkPackagesInBatch.add(wpId.toUpperCase()))
 		const rawAmount = String(entry.expectedNetAmount ?? '0').replace(/,/g, '').trim()
 		const parsedAmount = Number(rawAmount)
-		if (!/^\d{1,13}(?:\.\d{1,2})?$/.test(rawAmount) || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-			results[index] = { status: 'failed', reason: 'Planned Revenue / Amount to Be Billed must be greater than 0 (max 2 decimal places).', salesOrderItem: '', rawStatus: 400 }
+		if (!/^\d{1,13}(?:\.\d{1,2})?$/.test(rawAmount) || !Number.isFinite(parsedAmount) || parsedAmount < 0) {
+			results[index] = { status: 'failed', reason: 'Planned Revenue / Amount to Be Billed must be 0 or greater (max 2 decimal places).', salesOrderItem: '', rawStatus: 400 }
 			continue
 		}
 		const requestedNum = Number(String(entry.salesOrderItem || '').trim())
@@ -1339,14 +1349,38 @@ export async function createBillingItemsBatch(payload) {
 			})
 			results[current.index] = { status: 'success', reason: '', salesOrderItem: current.sapItem.SalesOrderItem, rawStatus: 201 }
 			salesOrderCreated = true
-			const refreshed = await sapProjectIntegration.getProjectSalesOrderSummary(projectId)
-			salesOrderId = refreshed.salesOrderId || 'CREATED'
+			const refreshed = await sapProjectIntegration.getProjectSalesOrderSummary(projectId).catch(() => ({ salesOrderId: '' }))
+			salesOrderId = refreshed.salesOrderId || ''
+			if (!salesOrderId) {
+				for (const pendingEntry of prepared.slice(cursor)) {
+					results[pendingEntry.index] = {
+						status: 'notAttempted',
+						reason: 'The new sales order could not be read back from SAP yet. Verify in SAP and retry remaining items.',
+						salesOrderItem: pendingEntry.sapItem.SalesOrderItem,
+						rawStatus: 0,
+					}
+				}
+				break
+			}
 		} catch (error) {
+			const statusCode = error?.details?.status || 0
+			const isUncertain = error?.code === 'sap-timeout' || !statusCode || statusCode >= 500
 			results[current.index] = {
-				status: 'failed',
+				status: isUncertain ? 'unknown' : 'failed',
 				reason: error?.message || 'SAP rejected the initial billing item.',
 				salesOrderItem: current.sapItem.SalesOrderItem,
-				rawStatus: error?.details?.status || 502,
+				rawStatus: statusCode || 502,
+			}
+			if (isUncertain) {
+				for (const pendingEntry of prepared.slice(cursor)) {
+					results[pendingEntry.index] = {
+						status: 'notAttempted',
+						reason: 'Not attempted because the initial sales order creation could not be confirmed. Verify in SAP before retrying.',
+						salesOrderItem: pendingEntry.sapItem.SalesOrderItem,
+						rawStatus: 0,
+					}
+				}
+				break
 			}
 		}
 	}
@@ -1405,7 +1439,7 @@ export async function createBillingItemsBatch(payload) {
 			if (hasUnknownOutcome) {
 				for (const pendingEntry of remaining.slice(offset + BILLING_BATCH_CHUNK_SIZE)) {
 					results[pendingEntry.index] = {
-						status: 'failed',
+						status: 'notAttempted',
 						reason: 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.',
 						salesOrderItem: pendingEntry.sapItem.SalesOrderItem,
 						rawStatus: 0,
@@ -1436,6 +1470,7 @@ export async function createBillingPlanItemsBatch(payload) {
 	const defaultCurrency = String(payload?.transactionCurrency || 'INR').trim() || 'INR'
 	const results = rawItems.map(() => ({ status: 'failed', reason: 'Not processed.', salesOrderItem: '', billingPlanItem: '', rawStatus: 0 }))
 	const prepared = []
+	const seenItemDates = new Set()
 
 	for (let index = 0; index < rawItems.length; index += 1) {
 		const entry = rawItems[index] || {}
@@ -1458,6 +1493,12 @@ export async function createBillingPlanItemsBatch(payload) {
 			results[index] = { status: 'failed', reason: 'Valid Billing Due Date (YYYY-MM-DD) is required.', salesOrderItem, billingPlanItem: '', rawStatus: 400 }
 			continue
 		}
+		const itemDateKey = `${String(Number(salesOrderItem) || salesOrderItem)}|${billingDate}`
+		if (seenItemDates.has(itemDateKey)) {
+			results[index] = { status: 'failed', reason: `Duplicate billing due date (${billingDate}) for Billing Item #${salesOrderItem}.`, salesOrderItem, billingPlanItem: '', rawStatus: 400 }
+			continue
+		}
+		seenItemDates.add(itemDateKey)
 		let normalizedUsage = ''
 		try {
 			normalizedUsage = normalizeBillingPlanItemUsage(entry.billingPlanItemUsage)
@@ -1574,7 +1615,7 @@ export async function createBillingPlanItemsBatch(payload) {
 		if (hasUnknownOutcome) {
 			for (const pendingEntry of prepared.slice(offset + BILLING_DUE_DATES_BATCH_CHUNK_SIZE)) {
 				results[pendingEntry.index] = {
-					status: 'failed',
+					status: 'notAttempted',
 					reason: 'Not attempted because the previous SAP batch timed out or could not be verified. Verify in SAP before retrying.',
 					salesOrderItem: pendingEntry.salesOrderItem,
 					billingPlanItem: '',
