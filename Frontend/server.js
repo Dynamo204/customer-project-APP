@@ -8,9 +8,9 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
 
 const PORT = process.env.PORT || 3000
-// Set VITE_API_PROXY_TARGET to override the deployed backend.
-const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || 'https://customer-project-backend.cfapps.eu10-005.hana.ondemand.com'
-// const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || 'http://localhost:5000'
+// Set VITE_API_PROXY_TARGET to override the local backend.
+// const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || 'https://customer-project-backend.cfapps.eu10-005.hana.ondemand.com'
+const API_PROXY_TARGET = process.env.VITE_API_PROXY_TARGET || 'http://localhost:5000'
 const DIST_DIR = join(__dirname, 'dist')
 
 const MIME_TYPES = {

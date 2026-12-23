@@ -3,6 +3,9 @@ export const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? '/api'
 
 let activeApiRequests = 0
 const apiRequestListeners = new Set<() => void>()
+const pendingGetRequests = new Map<string, Promise<unknown>>()
+const readerIds = new WeakMap<Function, number>()
+let nextReaderId = 1
 
 function updateActiveApiRequests(change: number) {
   activeApiRequests = Math.max(0, activeApiRequests + change)
@@ -40,6 +43,8 @@ export class ApiError extends Error {
   }
 }
 
+const defaultReadResponse = (response: Response) => response.json()
+
 export function currentUserHeaders(): Record<string, string> {
   const userId = import.meta.env.VITE_CURRENT_USER_ID || localStorage.getItem('currentUserId') || 'INF_SD02'
   const userEmail = import.meta.env.VITE_CURRENT_USER_EMAIL || localStorage.getItem('currentUserEmail') || ''
@@ -55,10 +60,19 @@ export function currentUserHeaders(): Record<string, string> {
 export async function request<T>(
   path: string,
   options: RequestInit = {},
-  readResponse: (response: Response) => Promise<T> = response => response.json(),
+	readResponse: (response: Response) => Promise<T> = defaultReadResponse,
 ): Promise<T> {
+	const method = String(options.method || 'GET').toUpperCase()
+	const canDeduplicate = method === 'GET' && !options.signal
+	let readerId = readerIds.get(readResponse)
+	if (!readerId) { readerId = nextReaderId++; readerIds.set(readResponse, readerId) }
+	const requestKey = canDeduplicate ? `${apiUrl(path)}:${JSON.stringify(options.headers || {})}:${readerId}` : ''
+	const existing = requestKey ? pendingGetRequests.get(requestKey) : undefined
+	if (existing) return existing as Promise<T>
+
   updateActiveApiRequests(1)
-  try {
+	const operation = (async () => {
+	try {
     const response = await fetch(apiUrl(path), { ...options, headers: { 'Content-Type': 'application/json', ...options.headers } })
     if (!response.ok) {
       let details: unknown = null
@@ -78,4 +92,10 @@ export async function request<T>(
   } finally {
     updateActiveApiRequests(-1)
   }
+	})()
+	if (requestKey) {
+		pendingGetRequests.set(requestKey, operation)
+		void operation.finally(() => { if (pendingGetRequests.get(requestKey) === operation) pendingGetRequests.delete(requestKey) }).catch(() => undefined)
+	}
+	return operation
 }

@@ -12,11 +12,12 @@ const server = createServer((request, response) => {
 	const startedAt = Date.now()
 	const requestId = Math.random().toString(36).slice(2, 10)
 	const { method, url } = request
-	console.log(`[${requestId}] -> ${method} ${url}`)
+	response.setHeader('X-Request-Id', requestId)
+	console.log(JSON.stringify({ level: 'info', event: 'request_start', requestId, method, path: String(url || '').split('?')[0] }))
 
 	response.on('finish', () => {
 		const elapsedMs = Date.now() - startedAt
-		console.log(`[${requestId}] <- ${response.statusCode} (${elapsedMs}ms)`)
+		console.log(JSON.stringify({ level: response.statusCode >= 500 ? 'error' : 'info', event: 'request_finish', requestId, method, path: String(url || '').split('?')[0], status: response.statusCode, durationMs: elapsedMs }))
 	})
 
 	routeRequest(request, response)
@@ -48,3 +49,20 @@ function startServer(port, retriesLeft) {
 }
 
 startServer(basePort, maxPortSearch)
+
+let shuttingDown = false
+function shutdown(signal) {
+	if (shuttingDown) return
+	shuttingDown = true
+	console.log(JSON.stringify({ level: 'info', event: 'shutdown_start', signal }))
+	server.close(error => {
+		if (error) {
+			console.error(JSON.stringify({ level: 'error', event: 'shutdown_error', message: error.message }))
+			process.exitCode = 1
+		}
+	})
+	const forceExit = setTimeout(() => server.closeAllConnections?.(), 10_000)
+	forceExit.unref()
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))

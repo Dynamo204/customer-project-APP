@@ -40,8 +40,21 @@ import {
 } from '../config/sapEndpoints.js'
 
 const SAP_TIMEOUT_MS = Number(process.env.SAP_TIMEOUT_MS || 30000)
+const SAP_MAX_CONCURRENT_READS = Math.max(1, Number(process.env.SAP_MAX_CONCURRENT_READS || 12))
 const SAP_CSRF_CACHE_TTL_MS = Number(process.env.SAP_CSRF_CACHE_TTL_MS || 5 * 60 * 1000)
 const csrfCache = new Map()
+let activeSapReads = 0
+const sapReadWaiters = []
+
+async function withSapReadSlot(operation) {
+	if (activeSapReads >= SAP_MAX_CONCURRENT_READS) await new Promise(resolve => sapReadWaiters.push(resolve))
+	activeSapReads += 1
+	try { return await operation() }
+	finally {
+		activeSapReads -= 1
+		sapReadWaiters.shift()?.()
+	}
+}
 
 const PROJECT_ATTACHMENT_OBJECT_TYPE = '/CPD/EP'
 const attachmentKeyFields = [
@@ -286,6 +299,23 @@ function getCsrfEndpoint(entitySetUrl) {
 }
 
 async function fetchJson(url, options = {}, includeEtag = false) {
+	// Limit bursts sent to SAP. Only repeat idempotent GETs after transient
+	// capacity responses; writes remain untouched to avoid duplicate mutations.
+	const isRead = String(options.method || 'GET').toUpperCase() === 'GET'
+	if (!isRead) return fetchJsonOnce(url, options, includeEtag)
+	for (let attempt = 0; ; attempt += 1) {
+		try { return await withSapReadSlot(() => fetchJsonOnce(url, options, includeEtag)) }
+		catch (error) {
+			if (attempt >= 1 || ![429, 502, 503, 504].includes(Number(error?.status))) throw error
+			await new Promise(resolve => setTimeout(resolve, Math.min(1500, 300 * (attempt + 1))))
+		}
+	}
+}
+
+async function fetchJsonOnce(url, options = {}, includeEtag = false) {
+	const startedAt = Date.now()
+	let status
+	let failureCode
 	const timeout = createTimeoutController(SAP_TIMEOUT_MS)
 	try {
 		const response = await fetch(url, {
@@ -294,21 +324,25 @@ async function fetchJson(url, options = {}, includeEtag = false) {
 			headers: buildHeaders(options.headers),
 			signal: timeout.signal,
 		})
+		status = response.status
 		if (!response.ok) {
 			const details = await parseError(response)
-			throw makeSapError({
+			const error = makeSapError({
 				method: 'GET',
 				url,
 				status: response.status,
 				details,
 				message: `SAP request failed (${response.status}): ${details}`,
 			})
+			error.status = response.status
+			throw error
 		}
 		if (SAP_DEBUG) {
 			console.log(`[SAP] GET ${url} -> ${response.status}`)
 		}
 		return includeEtag ? { entity: await response.json(), etag: response.headers.get('etag') } : response.json()
 	} catch (error) {
+		failureCode = error?.code || error?.name || 'sap-request-failed'
 		if (error?.name === 'AbortError') {
 			const timeoutError = new Error(`SAP request timed out: GET ${url}`)
 			timeoutError.code = 'sap-timeout'
@@ -318,6 +352,12 @@ async function fetchJson(url, options = {}, includeEtag = false) {
 		throw error
 	} finally {
 		timeout.clear()
+		const durationMs = Date.now() - startedAt
+		if (durationMs >= 1000 || (status && status >= 400) || failureCode) {
+			let path = 'unknown'
+			try { path = new URL(url).pathname } catch {}
+			console.log(JSON.stringify({ level: failureCode || status >= 500 ? 'error' : 'warn', event: 'sap_read', path, status, durationMs, failureCode }))
+		}
 	}
 }
 
@@ -1757,14 +1797,12 @@ export const sapProjectIntegration = {
 
 	async getRecentProjects() {
 		const query = new URLSearchParams({ $top: '1000', $orderby: 'ChangedOn desc' })
-		const payload = await fetchJson(`${PROJECT_SET_URL}?${query.toString()}`)
-		return normalizeODataCollection(payload)
+		return fetchAllODataCollection(`${PROJECT_SET_URL}?${query.toString()}`)
 	},
 
 	async getCustomerProjectSalesOrders() {
 		const query = new URLSearchParams({ $top: '5000' })
-		const payload = await fetchJson(`${CUSTOMER_PROJECT_SALES_ORDER_URL}?${query.toString()}`)
-		return normalizeODataCollection(payload)
+		return fetchAllODataCollection(`${CUSTOMER_PROJECT_SALES_ORDER_URL}?${query.toString()}`)
 	},
 
 	async getProjectBillingInstructions(projectId) {
@@ -2214,20 +2252,30 @@ export const sapProjectIntegration = {
 	},
 
 	async getProjectBillingSalesOrders(projectId) {
-		const salesOrders = (await this.getCustomerProjectSalesOrders()).filter(item =>
-			String(item.CustomerProject || item.ProjectID || item.Project || '') === String(projectId),
-		)
+		const safeProjectId = toSafeODataString(projectId)
+		if (!safeProjectId) return []
+		// Fetch only this project's sales orders. The old path downloaded up to
+		// 5,000 orders and filtered them in Node for every Billing tab visit.
+		const query = new URLSearchParams({
+			$filter: `CustomerProject eq '${safeProjectId}'`,
+			$expand: 'to_CustProjSlsOrdItem',
+			$format: 'json',
+			$top: '20',
+		})
+		const salesOrders = await fetchAllODataCollection(`${CUSTOMER_PROJECT_SALES_ORDER_URL}?${query.toString()}`)
 		return Promise.all(salesOrders.map(async salesOrder => {
 			let items = normalizeODataCollection(salesOrder.to_CustProjSlsOrdItem)
 			const itemsUri = salesOrder.to_CustProjSlsOrdItem?.__deferred?.uri
 			if (!items.length && itemsUri) items = normalizeODataCollection(await fetchJson(new URL(itemsUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()))
 			const expandedItems = await Promise.all(items.map(async item => {
-				let workPackages = normalizeODataCollection(item.to_CustProjSlsOrdItemWorkPckg)
+				const inlineWorkPackages = normalizeODataCollection(item.to_CustProjSlsOrdItemWorkPckg)
 				const workPackagesUri = item.to_CustProjSlsOrdItemWorkPckg?.__deferred?.uri
-				if (!workPackages.length && workPackagesUri) workPackages = normalizeODataCollection(await fetchJson(new URL(workPackagesUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()))
-				let billingPlanItems = normalizeODataCollection(item.to_CustProjSOIBillgPlnItm)
+				const inlineBillingPlanItems = normalizeODataCollection(item.to_CustProjSOIBillgPlnItm)
 				const billingPlanUri = item.to_CustProjSOIBillgPlnItm?.__deferred?.uri
-				if (!billingPlanItems.length && billingPlanUri) billingPlanItems = normalizeODataCollection(await fetchJson(new URL(billingPlanUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()))
+				const [workPackages, billingPlanItems] = await Promise.all([
+					inlineWorkPackages.length || !workPackagesUri ? inlineWorkPackages : fetchJson(new URL(workPackagesUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()).then(normalizeODataCollection),
+					inlineBillingPlanItems.length || !billingPlanUri ? inlineBillingPlanItems : fetchJson(new URL(billingPlanUri, CUSTOMER_PROJECT_SALES_ORDER_URL).toString()).then(normalizeODataCollection),
+				])
 				return { ...item, __workPackages: workPackages, __billingPlanItems: billingPlanItems }
 			}))
 			return { ...salesOrder, __items: expandedItems }

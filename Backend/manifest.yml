@@ -20,12 +20,9 @@
 
 applications:
   - name: customer-project-backend
-    path: .
-    routes:
-      - route: customer-project-backend.cfapps.eu10-005.hana.ondemand.com
     memory: 512M
     disk-quota: 512M
-    instances: 1
+    instances: 3
     buildpacks:
       - nodejs_buildpack
     command: npm start
