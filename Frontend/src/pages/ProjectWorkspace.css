@@ -452,6 +452,11 @@
 @media (max-width: 760px) { .work-package-information-fields { grid-template-columns: 1fr; gap: 12px; } .work-package-description-field { grid-template-columns: 1fr; gap: 4px; } .work-package-description-field label { text-align: left; } .work-package-description-field small { grid-column: 1; } .work-package-bulk-action { justify-self: start; } }
 .budget-table{overflow-x:auto}.budget-table .table-wrap{min-width:1180px}.budget-table .data-table th,.budget-table .data-table td{padding:8px 10px;white-space:nowrap}.budget-table .data-table td:first-child{white-space:normal;min-width:150px}.budget-table .data-table th:nth-child(3){min-width:125px}.budget-group-row td{padding:7px 10px!important;background:#edf0f3!important;color:#1d2f4f!important;font-weight:750}.budget-duration{line-height:1.3}.budget-staffing-status{display:inline-grid;width:17px;height:17px;place-items:center;border-radius:50%;background:#ef3e36;color:#fff;font-size:12px;font-weight:800}.budget-staffing-status svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.budget-staffing-status.staffed{background:#078a45}.budget-staffing-status.partial{background:#e99a00}.budget-staffing-status.unstaffed{background:#ef3e36}.budget-work-packages .work-package-open{color:#0a6ed1}
 .work-package-empty strong { color: #162957; font-size: 17px; }
+.project-list-loading { min-height: 160px; padding: 18px; color: #162957; }
+.project-list-loading > strong { display: block; margin-bottom: 16px; }
+.project-list-skeleton { display: grid; gap: 10px; }
+.project-list-skeleton span { display: block; height: 18px; border-radius: 5px; background: linear-gradient(90deg, #edf2f8 25%, #f7f9fc 50%, #edf2f8 75%); background-size: 200% 100%; animation: project-skeleton-shimmer 1.4s ease-in-out infinite; }
+@keyframes project-skeleton-shimmer { to { background-position-x: -200%; } }
 .work-package-empty .secondary { margin-top: 7px; }
 .work-package-modal-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(13, 25, 48, .42); backdrop-filter: blur(8px) saturate(.85); }
 .work-package-create-backdrop { background: rgba(22, 32, 45, .24); backdrop-filter: none; }

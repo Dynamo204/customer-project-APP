@@ -275,6 +275,23 @@ export async function getMasterData({ fresh = false, forceRefresh = false } = {}
 	return pendingMasterData
 }
 
+const WORKFORCE_CACHE_TTL_MS = Number(process.env.WORKFORCE_CACHE_TTL_MS || 60_000)
+const workforceCache = new Map()
+const pendingWorkforce = new Map()
+
+async function getCachedWorkforce(options = {}) {
+	const key = options.includeSbu ? 'with-sbu' : 'standard'
+	const cached = workforceCache.get(key)
+	if (cached && cached.expiresAt > Date.now()) return cached.value
+	if (!pendingWorkforce.has(key)) {
+		const pending = sapProjectIntegration.getWorkforceDirectory(options)
+			.then(value => { workforceCache.set(key, { value, expiresAt: Date.now() + WORKFORCE_CACHE_TTL_MS }); return value })
+			.finally(() => pendingWorkforce.delete(key))
+		pendingWorkforce.set(key, pending)
+	}
+	return pendingWorkforce.get(key)
+}
+
 async function loadMasterData() {
 	const [companyCodesResult, costCentersResult, profitCentersResult, serviceOrgCostCentersResult, serviceOrgTextsResult, customersResult, currenciesResult, businessPartnersResult, workforceResult, projectNaturesResult, serviceUnitsResult, teamRolesResult, additionalResourceTypesResult, expenseTypesResult, deliveryOrganizationDivisionsResult, profitCenterCompanyAssignmentsResult, businessUnitsResult] = await Promise.allSettled([
 		sapProjectIntegration.getCompanyCodes(),
@@ -522,7 +539,7 @@ export async function getCustomerPaymentTerms({ customerCode, companyCode }) {
 }
 
 export async function getWorkforceDirectory(options) {
-	const workforce = await sapProjectIntegration.getWorkforceDirectory(options)
+	const workforce = await getCachedWorkforce(options)
 	return { workforce }
 }
 
@@ -1653,8 +1670,22 @@ export async function saveProjectBilling({ projectId, customerReference, custome
 	return sapProjectIntegration.saveProjectBillingChanges({ projectId, header, items: changes })
 }
 
-export async function getProjectBilling(projectId) {
+const pendingProjectBillingReads = new Map()
+
+export function getProjectBilling(projectId) {
 	if (!projectId) throw new Error('Project ID is required.')
+	const normalizedProjectId = String(projectId).trim()
+	const key = normalizedProjectId.toUpperCase()
+	const existing = pendingProjectBillingReads.get(key)
+	if (existing) return existing
+	const pending = loadProjectBilling(normalizedProjectId).finally(() => {
+		if (pendingProjectBillingReads.get(key) === pending) pendingProjectBillingReads.delete(key)
+	})
+	pendingProjectBillingReads.set(key, pending)
+	return pending
+}
+
+async function loadProjectBilling(projectId) {
 	const [orders, profitCenters, instructionTexts] = await Promise.all([
 		sapProjectIntegration.getProjectBillingSalesOrders(projectId),
 		sapProjectIntegration.getProfitCenters().catch(() => []),
@@ -1982,7 +2013,7 @@ export async function getProjectWorkspace(projectId) {
 	const [data, masterData, workforce, projectRoles] = await Promise.all([
 		sapProjectIntegration.getProjectWorkspace(projectId),
 		getMasterData().catch(() => null),
-		sapProjectIntegration.getWorkforceDirectory().catch(() => []),
+		getCachedWorkforce().catch(() => []),
 		sapProjectIntegration.getProjectRoles(projectId).catch(() => []),
 	])
 	if (!data) {
@@ -2095,14 +2126,37 @@ export async function getProjectWorkspace(projectId) {
 }
 
 let pendingRecentProjects
+let recentProjectRowsCache
+let recentProjectRowsCacheExpiresAt = 0
+// Share the assembled list briefly between requests handled by this process.
+const RECENT_PROJECTS_CACHE_TTL_MS = Number(process.env.RECENT_PROJECTS_CACHE_TTL_MS || 30_000)
+let recentProjectsCache
+let recentProjectsCacheExpiresAt = 0
+
+let pendingFullRecentProjects
 
 export async function getRecentProjects({ summary = false } = {}) {
-	pendingRecentProjects ??= sapProjectIntegration.getRecentProjects()
-		.finally(() => { pendingRecentProjects = undefined })
+	if (summary) return loadRecentProjects({ summary: true })
+	if (recentProjectsCache && recentProjectsCacheExpiresAt > Date.now()) return recentProjectsCache
+	pendingFullRecentProjects ??= loadRecentProjects()
+		.finally(() => { pendingFullRecentProjects = undefined })
+	return pendingFullRecentProjects
+}
+
+async function loadRecentProjects({ summary = false } = {}) {
+	if (!recentProjectRowsCache || recentProjectRowsCacheExpiresAt <= Date.now()) {
+		pendingRecentProjects ??= sapProjectIntegration.getRecentProjects()
+			.then(rows => {
+				recentProjectRowsCache = rows
+				recentProjectRowsCacheExpiresAt = Date.now() + RECENT_PROJECTS_CACHE_TTL_MS
+				return rows
+			})
+			.finally(() => { pendingRecentProjects = undefined })
+	}
 	const [projects, masterData, workforce, salesOrders] = await Promise.all([
-		pendingRecentProjects,
+		recentProjectRowsCache && recentProjectRowsCacheExpiresAt > Date.now() ? recentProjectRowsCache : pendingRecentProjects,
 		summary ? getCached('master-data') : getMasterData().catch(() => null),
-		summary ? [] : sapProjectIntegration.getWorkforceDirectory().catch(() => []),
+		summary ? [] : getCachedWorkforce().catch(() => []),
 		summary ? [] : sapProjectIntegration.getCustomerProjectSalesOrders().catch(() => []),
 	])
 	const customers = masterData?.customers || []
@@ -2114,7 +2168,7 @@ export async function getRecentProjects({ summary = false } = {}) {
 		const option = options?.find(item => String(item.code || '').trim() === normalizedCode)
 		return option?.name || normalizedCode
 	}
-	return {
+	const result = {
 		projects: projects.map(project => {
 			const customerCode = valueOf(project, 'Customer', 'CustomerCode', 'SoldToParty')
 			const customer = customers.find(item => String(item.code || '').trim() === customerCode)
@@ -2156,6 +2210,11 @@ export async function getRecentProjects({ summary = false } = {}) {
 			}
 		}).filter(project => project.id),
 	}
+	if (!summary) {
+		recentProjectsCache = result
+		recentProjectsCacheExpiresAt = Date.now() + RECENT_PROJECTS_CACHE_TTL_MS
+	}
+	return result
 }
 
 async function confirmInternalProjectBuName(projectId, buName) {

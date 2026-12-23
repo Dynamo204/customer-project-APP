@@ -111,6 +111,7 @@ export function ProjectOverview({ onOpenWorkspace }: {
   const [projectDetailsLoading, setProjectDetailsLoading] = useState(true);
   const [projectsError, setProjectsError] = useState(false);
   const [projectsLoading, setProjectsLoading] = useState(true);
+  const [reloadProjects, setReloadProjects] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"columns" | "sort">("columns");
   const [columnSearch, setColumnSearch] = useState("");
@@ -137,31 +138,29 @@ export function ProjectOverview({ onOpenWorkspace }: {
   });
   useEffect(() => {
     let cancelled = false;
-    let fullListLoaded = false;
-
+    setProjectsLoading(true);
+    setProjectsError(false);
+    let summaryFailed = false;
     const summaryRequest = projectService.getRecentProjects(true).then(({ projects }) => {
-      if (cancelled || fullListLoaded) return;
+      if (cancelled) return;
       setProjects(projects);
       setProjectsLoading(false);
-    });
-
+    }).catch(() => { summaryFailed = true });
     void projectService.getRecentProjects().then(({ projects }) => {
       if (cancelled) return;
-      fullListLoaded = true;
       setProjects(projects);
       setProjectsLoading(false);
     }).catch(async () => {
-      const summaryFailed = await summaryRequest.then(() => false, () => true);
+      await summaryRequest;
       if (cancelled) return;
       setProjectsError(summaryFailed);
       setProjectsLoading(false);
     }).finally(() => {
       if (!cancelled) setProjectDetailsLoading(false);
     });
-    void summaryRequest.catch(() => undefined);
 
     return () => { cancelled = true; };
-  }, []);
+  }, [reloadProjects]);
   const loadProject = (id: string) => {
     if (id.trim()) onOpenWorkspace(id.trim());
   };
@@ -385,14 +384,16 @@ export function ProjectOverview({ onOpenWorkspace }: {
             </DataTable>
           </div>
         ) : projectsLoading ? (
-          <div className="work-package-empty" role="status" aria-live="polite">
-            <span className="api-loading-spinner" aria-hidden="true" />
+          <div className="project-list-loading" role="status" aria-live="polite">
             <strong>Loading projects...</strong>
+            <div className="project-list-skeleton" aria-hidden="true">
+              {Array.from({ length: 5 }, (_, row) => <span key={row} />)}
+            </div>
           </div>
         ) : (
           <div className="work-package-empty">
             <strong>{projectsError ? "Unable to load projects from SAP" : "No projects found"}</strong>
-            <span>{projectsError ? "Refresh the page to try again." : "Change the filter or selected fields."}</span>
+            {projectsError ? <><span>Project data could not be loaded. Try again in a moment.</span><button type="button" className="secondary" onClick={() => setReloadProjects(value => value + 1)}>Retry</button></> : <span>Change the filter or selected fields.</span>}
           </div>
         )}
       </section>

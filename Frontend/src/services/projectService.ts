@@ -416,6 +416,7 @@ export type ApprovalInboxItem = { project: ProjectListItem; approval: ApprovalWo
 let freshMasterDataRequest: Promise<ProjectMasterData> | undefined
 
 const pendingBillingRequests = new Map<string, Promise<ProjectBillingResponse>>()
+const billingResponseCache = new Map<string, { expiresAt: number; value: ProjectBillingResponse }>()
 
 export const projectService = {
 	getDemandOptions: (type: 'team' | 'additional') => request<Option[]>(`/api/projects/demand-options?type=${type}`),
@@ -445,10 +446,15 @@ export const projectService = {
 	),
 	getWorkspace: (projectId: string) => request<ProjectWorkspaceResponse>(`/api/projects/workspace?projectId=${encodeURIComponent(projectId)}`),
 	getBilling: (projectId: string, sharePending = false) => {
-		if (!sharePending) return request<ProjectBillingResponse>(`/api/projects/billing?projectId=${encodeURIComponent(projectId)}`)
+		const url = `/api/projects/billing?projectId=${encodeURIComponent(projectId)}`
+		if (!sharePending) return request<ProjectBillingResponse>(url)
+			.then(value => { billingResponseCache.set(projectId, { value, expiresAt: Date.now() + 15_000 }); return value })
+		const cached = billingResponseCache.get(projectId)
+		if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.value)
 		const pending = pendingBillingRequests.get(projectId)
 		if (pending) return pending
 		const result = request<ProjectBillingResponse>(`/api/projects/billing?projectId=${encodeURIComponent(projectId)}`)
+			.then(value => { billingResponseCache.set(projectId, { value, expiresAt: Date.now() + 15_000 }); return value })
 			.finally(() => { pendingBillingRequests.delete(projectId) })
 		pendingBillingRequests.set(projectId, result)
 		return result
