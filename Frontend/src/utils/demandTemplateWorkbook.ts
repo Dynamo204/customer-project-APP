@@ -469,41 +469,23 @@ function buildStylesXml() {
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
   <cellXfs count="18">
-    <!-- 0: Default unlocked -->
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyProtection="1"><protection locked="0"/></xf>
-    <!-- 1: Header Navy (locked) -->
     <xf numFmtId="0" fontId="1" fillId="2" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
-    <!-- 2: Editable Input Cell (unlocked) -->
     <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
-    <!-- 3: Legend Title Banner -->
     <xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
-    <!-- 4: Legend Label -->
     <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 5: Legend Section Header -->
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 6: Legend Swatch Blue -->
     <xf numFmtId="0" fontId="4" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 7: Legend Swatch Green -->
     <xf numFmtId="0" fontId="4" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 8: Legend Swatch Orange -->
     <xf numFmtId="0" fontId="4" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 9: Legend Body -->
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 10: Role Row Editable (unlocked) -->
     <xf numFmtId="0" fontId="0" fillId="4" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
-    <!-- 11: Additional Resource Row Editable (unlocked) -->
     <xf numFmtId="0" fontId="0" fillId="5" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
-    <!-- 12: Expense Row Editable (unlocked) -->
     <xf numFmtId="0" fontId="0" fillId="6" borderId="2" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
-    <!-- 13: Legend Soft Note Yellow -->
     <xf numFmtId="0" fontId="4" fillId="3" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <!-- 14: Light White Locked / Disabled Cell (locked) -->
     <xf numFmtId="0" fontId="5" fillId="7" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
-    <!-- 15: Result Status Success (locked, soft green) -->
     <xf numFmtId="0" fontId="6" fillId="8" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
-    <!-- 16: Result Status Failed (locked, soft red/peach) -->
     <xf numFmtId="0" fontId="7" fillId="9" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
-    <!-- 17: Result Reason / Other Status (locked, light white #F7F7F7) -->
     <xf numFmtId="0" fontId="0" fillId="7" borderId="2" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
   </cellXfs>
   <dxfs count="5">
@@ -792,11 +774,12 @@ function buildUploadDataSheetXml(
   const expenseCfSqref = `A${newStartRow}:C${validationEndRow} G${newStartRow}:G${validationEndRow} I${newStartRow}:J${validationEndRow}`
   const expenseGraySqref = `D${newStartRow}:F${validationEndRow} H${newStartRow}:H${validationEndRow}`
 
-  const dupRangeExpr = `($A$2:$A$${validationEndRow}&amp;"^"&amp;$B$2:$B$${validationEndRow}&amp;"^"&amp;$C$2:$C$${validationEndRow}&amp;"^"&amp;$D$2:$D$${validationEndRow}&amp;"^"&amp;$E$2:$E$${validationEndRow}&amp;"^"&amp;$F$2:$F$${validationEndRow}&amp;"^"&amp;$G$2:$G$${validationEndRow}&amp;"^"&amp;$H$2:$H$${validationEndRow}&amp;"^"&amp;$I$2:$I$${validationEndRow}&amp;"^"&amp;$J$2:$J$${validationEndRow})`
-  const dupRowExpr = `($A2&amp;"^"&amp;$B2&amp;"^"&amp;$C2&amp;"^"&amp;$D2&amp;"^"&amp;$E2&amp;"^"&amp;$F2&amp;"^"&amp;$G2&amp;"^"&amp;$H2&amp;"^"&amp;$I2&amp;"^"&amp;$J2)`
-  const duplicateCfCondition = includeResults
-    ? `AND($K2&lt;&gt;"Success",$K2&lt;&gt;"Updated",$K2&lt;&gt;"Unchanged",$A2&lt;&gt;"",$B2&lt;&gt;"",$C2&lt;&gt;"",SUMPRODUCT(--(${dupRangeExpr}=${dupRowExpr}))&gt;1)`
-    : `AND($A2&lt;&gt;"",$B2&lt;&gt;"",$C2&lt;&gt;"",SUMPRODUCT(--(${dupRangeExpr}=${dupRowExpr}))&gt;1)`
+  const blankStartAfterResultsForDup = populatedCount + 2
+  const dupCfSqref = includeResults
+    ? [...resultEditableNewRows.map(r => `A${r}:J${r}`), ...(blankStartAfterResultsForDup <= validationEndRow ? [`A${blankStartAfterResultsForDup}:J${validationEndRow}`] : [])].join(' ')
+    : `A2:J${validationEndRow}`
+  const dupFirstRow = includeResults ? (resultEditableNewRows[0] ?? blankStartAfterResultsForDup) : 2
+  const duplicateCfCondition = `AND(COUNTA($A${dupFirstRow}:$C${dupFirstRow})=3,COUNTIFS($A$2:$A$${validationEndRow},$A${dupFirstRow},$B$2:$B$${validationEndRow},$B${dupFirstRow},$C$2:$C$${validationEndRow},$C${dupFirstRow},$D$2:$D$${validationEndRow},$D${dupFirstRow},$E$2:$E$${validationEndRow},$E${dupFirstRow},$F$2:$F$${validationEndRow},$F${dupFirstRow},$G$2:$G$${validationEndRow},$G${dupFirstRow},$H$2:$H$${validationEndRow},$H${dupFirstRow},$I$2:$I$${validationEndRow},$I${dupFirstRow},$J$2:$J$${validationEndRow},$J${dupFirstRow})&gt;1)`
 
   // For Result workbooks, apply dynamic row coloring ONLY to failed/blank rows (not completed in $K)
   const serviceWpCfCondition = includeResults
@@ -826,7 +809,7 @@ function buildUploadDataSheetXml(
     `<dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Delivery Org Not Allowed" error="Delivery Organization is allowed ONLY for Role and Additional Resource rows. Leave blank for Expense." sqref="D2:D${validationEndRow}"><formula1>IF(OR($A2="Role",$A2="Additional Resource"),BU_All,DT_Empty)</formula1></dataValidation>`,
     `<dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Work Item Not Allowed / Invalid" error="Work Item is allowed ONLY for Role and Additional Resource rows. Leave blank for Expense." sqref="E2:E${validationEndRow}"><formula1>IF(OR($A2="Role",$A2="Additional Resource"),WorkItem_List,DT_Empty)</formula1></dataValidation>`,
     `<dataValidation type="custom" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Effort Not Allowed / Invalid" error="Effort (Planned) is allowed ONLY for Role rows (must be &gt; 0). Leave blank for Additional Resource and Expense." sqref="F2:F${validationEndRow}"><formula1>AND($A2="Role",ISNUMBER(F2),F2&gt;0)</formula1></dataValidation>`,
-    `<dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Billing Category Not Allowed / Invalid" error="Billing Control Category is disabled for Service Based work packages (leave blank). For Resource Based work packages, select Billable or Non-Billable." sqref="G2:G${validationEndRow}"><formula1>IF(AND($B2&lt;&gt;"",COUNTIF(WP_Service_List,$B2)&gt;0),DT_Empty,Billing_List)</formula1></dataValidation>`,
+    `<dataValidation type="list" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Billing Category" error="Billing Control Category is disabled for Service Based work packages (leave blank). For Resource Based work packages, select Billable or Non-Billable." sqref="G2:G${validationEndRow}"><formula1>IF(AND($B2&lt;&gt;"",COUNTIF(WP_Service_List,$B2)&gt;0),DT_Empty,Billing_List)</formula1></dataValidation>`,
     `<dataValidation type="custom" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Quantity Not Allowed / Invalid" error="Quantity is allowed ONLY for Additional Resource rows (must be &gt; 0). Leave blank for Role and Expense." sqref="H2:H${validationEndRow}"><formula1>AND($A2="Additional Resource",ISNUMBER(H2),H2&gt;0)</formula1></dataValidation>`,
     `<dataValidation type="custom" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Invalid Cost" error="Expense Cost must be greater than 0. For Role / Additional Resource, Cost must be 0 or greater (or leave blank to fetch from SAP)." sqref="I2:I${validationEndRow}"><formula1>IF($A2="Expense",AND(ISNUMBER(I2),I2&gt;0),AND(ISNUMBER(I2),I2&gt;=0))</formula1></dataValidation>`,
     `<dataValidation type="custom" errorStyle="stop" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorTitle="Revenue Not Allowed / Invalid" error="Revenue is disabled for Service Based work packages (leave blank). For Resource Based work packages, enter 0 or greater (or leave blank to fetch from SAP)." sqref="J2:J${validationEndRow}"><formula1>AND(NOT(AND($B2&lt;&gt;"",COUNTIF(WP_Service_List,$B2)&gt;0)),ISNUMBER(J2),J2&gt;=0)</formula1></dataValidation>`,
@@ -842,9 +825,9 @@ function buildUploadDataSheetXml(
   <sheetData>${rowsXml.join('')}</sheetData>
   <sheetProtection sheet="1" objects="1" scenarios="1" formatColumns="0" formatRows="0" sort="0" autoFilter="0"/>
   <autoFilter ref="A1:${lastColLetter}${lastRow}"/>
-  <conditionalFormatting sqref="A2:J${validationEndRow}">
+  ${dupCfSqref ? `<conditionalFormatting sqref="${dupCfSqref}">
     <cfRule type="expression" dxfId="4" priority="1" stopIfTrue="1"><formula>${duplicateCfCondition}</formula></cfRule>
-  </conditionalFormatting>
+  </conditionalFormatting>` : ''}
   <conditionalFormatting sqref="${serviceWpGraySqref}">
     <cfRule type="expression" dxfId="3" priority="2" stopIfTrue="1"><formula>${serviceWpCfCondition}</formula></cfRule>
   </conditionalFormatting>

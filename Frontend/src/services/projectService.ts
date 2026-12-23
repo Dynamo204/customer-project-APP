@@ -328,7 +328,7 @@ export type CreateBillingItemsBatchRequest = {
 }
 
 export type CreateBillingItemsBatchResponse = {
-	results: Array<{ status: 'success' | 'failed' | 'unknown'; reason: string; salesOrderItem: string; rawStatus?: number }>
+	results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string; salesOrderItem: string; rawStatus?: number }>
 	salesOrderCreated?: boolean
 }
 
@@ -351,7 +351,7 @@ export type CreateBillingDueDatesBatchRequest = {
 }
 
 export type CreateBillingDueDatesBatchResponse = {
-	results: Array<{ status: 'success' | 'failed' | 'unknown'; reason: string; salesOrderItem: string; billingPlanItem: string; rawStatus?: number }>
+	results: Array<{ status: 'success' | 'failed' | 'unknown' | 'notAttempted'; reason: string; salesOrderItem: string; billingPlanItem: string; rawStatus?: number }>
 }
 
 export type BillingContract = {

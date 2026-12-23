@@ -18,6 +18,7 @@ export type BillingDueDateTemplateInput = {
 }
 
 export type BillingDueDateResultExportRow = {
+  billingItem?: string
   billingItemLabel: string
   contractType: string
   billingDueDate: string // YYYY-MM-DD
@@ -26,6 +27,7 @@ export type BillingDueDateResultExportRow = {
   amount: string
   serviceStart: string // YYYY-MM-DD
   serviceEnd: string // YYYY-MM-DD
+  processingStatus?: string
   billingPlanItem?: string
   status: string
   reason: string
@@ -76,7 +78,11 @@ function isoToExcelSerial(iso?: string): number | null {
 function normalizeSapDateToIso(raw?: string): string {
   const text = String(raw || '').trim()
   if (!text) return ''
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10)
+  const isoMatch = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|T)/)
+  if (isoMatch) {
+    const isoCandidate = `${isoMatch[1]}-${String(Number(isoMatch[2])).padStart(2, '0')}-${String(Number(isoMatch[3])).padStart(2, '0')}`
+    if (parseIsoDateParts(isoCandidate)) return isoCandidate
+  }
   const sapMatch = text.match(/\/Date\((-?\d+)(?:[+-]\d+)?\)\//)
   if (sapMatch) {
     const dt = new Date(Number(sapMatch[1]))
@@ -84,15 +90,32 @@ function normalizeSapDateToIso(raw?: string): string {
       return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
     }
   }
+  const namedMonth = text.match(/^(\d{1,2})[-\s]+([A-Za-z]{3,9})[-\s]+(\d{4})$/)
+  if (namedMonth) {
+    const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+    const monthIdx = months.indexOf(namedMonth[2].slice(0, 3).toLowerCase()) + 1
+    if (monthIdx > 0) {
+      const isoCandidate = `${namedMonth[3]}-${String(monthIdx).padStart(2, '0')}-${String(Number(namedMonth[1])).padStart(2, '0')}`
+      if (parseIsoDateParts(isoCandidate)) return isoCandidate
+    }
+  }
   const dmy = text.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/)
   if (dmy) {
-    return `${dmy[3]}-${String(Number(dmy[2])).padStart(2, '0')}-${String(Number(dmy[1])).padStart(2, '0')}`
+    const first = Number(dmy[1])
+    const second = Number(dmy[2])
+    const dmyCandidate = `${dmy[3]}-${String(second).padStart(2, '0')}-${String(first).padStart(2, '0')}`
+    if (parseIsoDateParts(dmyCandidate)) return dmyCandidate
+    if (second > 12 && first >= 1 && first <= 12) {
+      const mdyCandidate = `${dmy[3]}-${String(first).padStart(2, '0')}-${String(second).padStart(2, '0')}`
+      if (parseIsoDateParts(mdyCandidate)) return mdyCandidate
+    }
   }
   return text
 }
 
 function formatDisplayDate(iso?: string): string {
-  const parts = parseIsoDateParts(iso)
+  const normalized = normalizeSapDateToIso(iso)
+  const parts = parseIsoDateParts(normalized)
   if (!parts) return iso || '—'
   return `${String(parts.day).padStart(2, '0')}/${String(parts.month).padStart(2, '0')}/${parts.year}`
 }
@@ -114,7 +137,10 @@ function dateCell(ref: string, iso: string, styleIdx: number): string {
 }
 
 function formulaStrCell(ref: string, formula: string, styleIdx: number, cached = ''): string {
-  return `<c r="${ref}" s="${styleIdx}" t="str"><f>${escapeXml(formula)}</f><v>${escapeXml(cached)}</v></c>`
+  if (cached) {
+    return `<c r="${ref}" s="${styleIdx}" t="str"><f>${escapeXml(formula)}</f><v>${escapeXml(cached)}</v></c>`
+  }
+  return `<c r="${ref}" s="${styleIdx}"><f>${escapeXml(formula)}</f></c>`
 }
 
 function parseNumeric(raw: string | number | undefined | null): number {
@@ -131,21 +157,103 @@ export function normalizeDueDateBillingTypeLabel(contractType?: string): 'Fixed 
   return 'Fixed Price'
 }
 
+export function normalizeBillingItemNumber(billingItemId?: string): string {
+  const trimmed = String(billingItemId || '').trim()
+  if (!trimmed) return ''
+  if (/^\d+$/.test(trimmed)) return trimmed.replace(/^0+/, '') || '0'
+  return trimmed
+}
+
+export function formatBillingItemWorkPackageIds(contract: Pick<BillingContract, 'id' | 'workPackages'>): string {
+  const seen = new Set<string>()
+  const wpIds: string[] = []
+  for (const wp of contract.workPackages || []) {
+    const id = String(wp.id || '').trim()
+    if (!id || seen.has(id.toUpperCase())) continue
+    seen.add(id.toUpperCase())
+    wpIds.push(id)
+  }
+  if (wpIds.length > 0) return wpIds.join(', ')
+  return normalizeBillingItemNumber(contract.id) || String(contract.id || '').trim()
+}
+
+export function formatBillingItemWorkPackageNames(contract: Pick<BillingContract, 'id' | 'workPackages'>): string {
+  const seenIds = new Set<string>()
+  const wpNames: string[] = []
+  for (const wp of contract.workPackages || []) {
+    const id = String(wp.id || '').trim()
+    const name = String(wp.name || '').trim() || id
+    const dedupeKey = (id || name).toUpperCase()
+    if (!name || !dedupeKey || seenIds.has(dedupeKey)) continue
+    seenIds.add(dedupeKey)
+    wpNames.push(name)
+  }
+  if (wpNames.length > 0) return wpNames.join(', ')
+  return normalizeBillingItemNumber(contract.id) || String(contract.id || '').trim()
+}
+
 export function formatBillingItemOptionLabel(contract: Pick<BillingContract, 'id' | 'contractType' | 'workPackages'>): string {
-  const firstWpId = contract.workPackages?.[0]?.id?.trim()
-  if (firstWpId) return firstWpId
-  return String(contract.id || '').trim()
+  return formatBillingItemWorkPackageNames(contract)
+}
+
+type BillingItemLookupEntry = {
+  billingItemNo: string
+  workPackageNames: string
+  billingType: 'Fixed Price' | 'T&M' | 'Periodic Service' | 'Usage Based'
+  amountToBill: number
+  remainingAmount: number | null
+  currency: string
 }
 
 type ProjectWorkPackageEntry = {
   sno: number
+  billingItemNo: string
   wpId: string
   wpName: string
-  billingItemId: string
   billingType: 'Fixed Price' | 'T&M' | 'Periodic Service' | 'Usage Based' | ''
   amountToBill: number | null
   remainingAmount: number | null
   currency: string
+}
+
+function buildBillingItemLookupEntries(input: BillingDueDateTemplateInput): BillingItemLookupEntry[] {
+  const entries: BillingItemLookupEntry[] = []
+  const seenItems = new Set<string>()
+
+  for (let idx = 0; idx < (input.contracts || []).length; idx += 1) {
+    const contract = input.contracts[idx]
+    const billingItemNo = normalizeBillingItemNumber(contract.id) || String(idx + 1)
+    if (seenItems.has(billingItemNo.toUpperCase())) continue
+    seenItems.add(billingItemNo.toUpperCase())
+    const billingType = normalizeDueDateBillingTypeLabel(contract.contractType)
+    const amountToBill = Math.round(parseNumeric(contract.amountToBill) * 100) / 100
+    const existingPlanAmount = (contract.dueDates || []).reduce((sum, d) => sum + parseNumeric(d.amount), 0)
+    const isFixedOrPeriodic = billingType === 'Fixed Price' || billingType === 'Periodic Service'
+    const remainingAmount = isFixedOrPeriodic ? Math.max(0, Number((amountToBill - existingPlanAmount).toFixed(2))) : null
+    entries.push({
+      billingItemNo,
+      workPackageNames: formatBillingItemWorkPackageNames(contract),
+      billingType,
+      amountToBill,
+      remainingAmount,
+      currency: contract.currency || input.projectCurrency || 'INR',
+    })
+  }
+
+  // Ensure every Billing Item has a unique Work Package Name key for exact INDEX/MATCH lookup from Col B
+  const nameCounts = new Map<string, number>()
+  for (const entry of entries) {
+    const key = entry.workPackageNames.trim().toLowerCase()
+    nameCounts.set(key, (nameCounts.get(key) || 0) + 1)
+  }
+  for (const entry of entries) {
+    const key = entry.workPackageNames.trim().toLowerCase()
+    if ((nameCounts.get(key) || 0) > 1) {
+      entry.workPackageNames = `${entry.workPackageNames} (Item ${entry.billingItemNo})`
+    }
+  }
+
+  return entries
 }
 
 function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): ProjectWorkPackageEntry[] {
@@ -153,12 +261,14 @@ function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): Pro
   const seenWpIds = new Set<string>()
   let sno = 1
 
-  for (const contract of input.contracts || []) {
+  for (let idx = 0; idx < (input.contracts || []).length; idx += 1) {
+    const contract = input.contracts[idx]
+    const billingItemNo = normalizeBillingItemNumber(contract.id) || String(idx + 1)
     const billingType = normalizeDueDateBillingTypeLabel(contract.contractType)
     const amountToBill = parseNumeric(contract.amountToBill)
     const existingPlanAmount = (contract.dueDates || []).reduce((sum, d) => sum + parseNumeric(d.amount), 0)
     const isFixedOrPeriodic = billingType === 'Fixed Price' || billingType === 'Periodic Service'
-    const remainingAmount = isFixedOrPeriodic ? Math.max(0, Number((amountToBill - existingPlanAmount).toFixed(2))) : null
+    const remainingAmount = isFixedOrPeriodic ? Number((amountToBill - existingPlanAmount).toFixed(2)) : null
     const currency = contract.currency || input.projectCurrency || 'INR'
 
     if (contract.workPackages && contract.workPackages.length > 0) {
@@ -168,9 +278,9 @@ function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): Pro
         seenWpIds.add(wpId.toUpperCase())
         entries.push({
           sno: sno++,
+          billingItemNo,
           wpId,
           wpName: (wp.name || '').trim() || wpId,
-          billingItemId: contract.id,
           billingType,
           amountToBill,
           remainingAmount,
@@ -178,14 +288,14 @@ function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): Pro
         })
       }
     } else {
-      const fallbackId = String(contract.id || '').trim()
-      if (fallbackId && !seenWpIds.has(fallbackId.toUpperCase())) {
-        seenWpIds.add(fallbackId.toUpperCase())
+      const fallbackId = billingItemNo
+      if (fallbackId && !seenWpIds.has(`ITEM:${fallbackId.toUpperCase()}`)) {
+        seenWpIds.add(`ITEM:${fallbackId.toUpperCase()}`)
         entries.push({
           sno: sno++,
+          billingItemNo,
           wpId: fallbackId,
           wpName: `Billing Item ${fallbackId}`,
-          billingItemId: contract.id,
           billingType,
           amountToBill,
           remainingAmount,
@@ -195,16 +305,15 @@ function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): Pro
     }
   }
 
-  // Also append any project work packages not yet assigned to a billing item so Project Work Packages sheet is complete
   for (const wp of input.workPackages || []) {
     const wpId = (wp.id || '').trim()
     if (!wpId || seenWpIds.has(wpId.toUpperCase())) continue
     seenWpIds.add(wpId.toUpperCase())
     entries.push({
       sno: sno++,
+      billingItemNo: '',
       wpId,
       wpName: (wp.name || '').trim() || wpId,
-      billingItemId: '',
       billingType: '',
       amountToBill: null,
       remainingAmount: null,
@@ -216,12 +325,14 @@ function buildProjectWorkPackageEntries(input: BillingDueDateTemplateInput): Pro
 }
 
 const UPLOAD_HEADERS: Array<{ label: string; width: number }> = [
-  { label: 'Work Package ID', width: 28 },
+  { label: 'Billing Item', width: 16 },
+  { label: 'Work Package Name', width: 44 },
   { label: 'Billing Type', width: 22 },
-  { label: 'Date', width: 20 },
+  { label: 'Date', width: 22 },
   { label: 'Amount', width: 18 },
   { label: 'Service Start Date', width: 24 },
   { label: 'Service End Date', width: 24 },
+  { label: 'Processing Status', width: 26 },
 ]
 
 const RESULT_EXTRA_HEADERS: Array<{ label: string; width: number }> = [
@@ -230,46 +341,86 @@ const RESULT_EXTRA_HEADERS: Array<{ label: string; width: number }> = [
   { label: 'Reason', width: 50 },
 ]
 
+export function normalizeBillingDueDateProcessingStatus(status?: string): string {
+  const trimmed = String(status || '').trim()
+  if (!trimmed) return ''
+  const upper = trimmed.toUpperCase()
+  if (upper === 'A') return 'Open'
+  if (upper === 'E') return 'Billing requested'
+  if (upper === 'C') return 'Invoiced'
+  return trimmed
+}
+
+export function isProcessedBillingDueDateStatus(status?: string): boolean {
+  const raw = String(status || '').trim()
+  const lower = raw.toLowerCase()
+  const upper = raw.toUpperCase()
+  if (upper === 'E' || upper === 'C') return true
+  return lower.includes('invoiced') || lower.includes('requested') || lower.includes('complete')
+}
+
+function processingStatusStyleIndex(status?: string): number {
+  const lower = normalizeBillingDueDateProcessingStatus(status).toLowerCase()
+  if (lower.includes('invoiced') || lower.includes('complete')) return 36
+  if (lower.includes('requested')) return 35
+  if (lower === 'open') return 34
+  return 33
+}
+
+function estimateWrapRowHeight(wpText: string, colWidth = 44, minHeight = 22): number {
+  const clean = String(wpText || '').trim()
+  if (!clean) return minHeight
+  const charsPerLine = Math.max(18, Math.floor(colWidth * 0.92))
+  const lines = clean.split(/\r?\n/).reduce((sum, seg) => sum + Math.max(1, Math.ceil(seg.trim().length / charsPerLine)), 0)
+  return Math.max(minHeight, lines * 15 + 7)
+}
+
 function buildStylesXml(): string {
   // Style indices:
   // 0: default
   // 1: dark navy header (#17365D, white bold, wrapped, centered, LOCKED)
-  // 2: normal input cell (thin border, UNLOCKED)
-  // 3: date input cell (dd-mmm-yyyy / dd-mm-yyyy, thin border, right aligned, UNLOCKED)
+  // 2: normal input cell (thin border, UNLOCKED, wrapped)
+  // 3: date input cell (dd-mmm-yyyy, thin border, right aligned, UNLOCKED)
   // 4: amount input cell (#,##0.00, thin border, right aligned, UNLOCKED)
   // 5: title banner (navy fill, 13pt bold white)
-  // 6: subtitle note (soft blue-gray fill, italic)
+  // 6: subtitle note (soft fill, italic)
   // 7: legend section header (navy fill, white bold)
   // 8: legend body (wrapped, thin border)
-  // 9: Fixed Price sample fill (soft peach #FCE4D6)
-  // 10: T&M sample fill (soft blue #DDEBF7)
-  // 11: Periodic Service sample fill (soft green #E2F0D9)
-  // 12: Usage Based sample fill (soft yellow #FFF2CC)
-  // 13: Red warning swatch (#FFC7CE, bold #9C0006)
-  // 14: Amber warning swatch (#FEF3C7, bold #92400E)
-  // 15: Status Success (soft green bold, LOCKED)
+  // 9: Fixed Price sample fill (wrapped)
+  // 10: T&M sample fill (wrapped)
+  // 11: Periodic Service sample fill (wrapped)
+  // 12: Usage Based sample fill (wrapped)
+  // 13: Red warning swatch
+  // 14: Amber warning swatch
+  // 15: Status Success / Invoiced (soft green bold, LOCKED)
   // 16: Status Failed (soft red bold, LOCKED)
-  // 17: Status Unknown (soft amber bold, LOCKED)
-  // 18: Auto-filled locked cell (light white #F7F7F7, LOCKED / non-editable)
-  // 19: Sample date cell (dd-mmm-yyyy + Fixed peach #FCE4D6)
-  // 20: Sample date cell (dd-mmm-yyyy + T&M blue #DDEBF7)
-  // 21: Sample date cell (dd-mmm-yyyy + Periodic green #E2F0D9)
-  // 22: Sample date cell (dd-mmm-yyyy + Usage yellow #FFF2CC)
-  // 23: Sample amount cell (#,##0.00 + Fixed peach #FCE4D6)
-  // 24: Sample amount cell (#,##0.00 + Periodic green #E2F0D9)
-  // 25: Light white disabled / non-editable cell (#F7F7F7, muted text, LOCKED)
-  // 26: Success locked text cell (#DCFCE7, dark green text, LOCKED)
-  // 27: Success locked date cell (dd-mm-yyyy, #DCFCE7, dark green text, LOCKED)
-  // 28: Success locked amount cell (#,##0.00, #DCFCE7, dark green text, LOCKED)
-  // 29: Locked read-only result metadata cell (#F7F7F7, LOCKED)
+  // 17: Status Unknown / Open (soft amber bold, LOCKED)
+  // 18: Auto-filled locked cell (#F7F7F7, wrapped, LOCKED)
+  // 19-22: Sample dates (Fixed, T&M, Periodic, Usage)
+  // 23-24: Sample amounts (Fixed, Periodic)
+  // 25: Disabled / non-editable cell (#F7F7F7, muted text, LOCKED)
+  // 26: Success locked text cell (#EFF6EC, dark green text, wrapped, LOCKED)
+  // 27: Success locked date cell (dd-mmm-yyyy, #EFF6EC, LOCKED)
+  // 28: Success locked amount cell (#,##0.00, #EFF6EC, LOCKED)
+  // 29: Locked read-only result metadata cell (#F7F7F7, wrapped, LOCKED)
+  // 30: Locked processed date cell (#F7F7F7, right aligned, LOCKED)
+  // 31: Locked processed amount cell (#F7F7F7, right aligned, LOCKED)
+  // 32: Unused legacy blue status cell
+  // 33: Processing Status New (centered, light #F7F7F7 fill, LOCKED)
+  // 34: Processing Status Open (#92400E bold text, light #F7F7F7 fill, centered, LOCKED)
+  // 35: Processing Status Billing requested (#0A6ED1 bold text, greyed-out #E2E8F0 fill, centered, LOCKED)
+  // 36: Processing Status Invoiced / Complete (#166534 bold text, greyed-out #E2E8F0 fill, centered, LOCKED)
+  // 37: Text-formatted editable cell (Dropdown Values Billing Item)
+  // 38: Locked greyed-out text cell (#E2E8F0, muted #64748B text, wrapped, LOCKED)
+  // 39: Locked greyed-out date cell (dd-mmm-yyyy, #E2E8F0, muted #64748B text, LOCKED)
+  // 40: Locked greyed-out amount cell (#,##0.00, #E2E8F0, muted #64748B text, LOCKED)
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="3">
+  <numFmts count="2">
     <numFmt numFmtId="164" formatCode="dd-mmm-yyyy"/>
     <numFmt numFmtId="165" formatCode="#,##0.00"/>
-    <numFmt numFmtId="166" formatCode="dd-mmm-yyyy"/>
   </numFmts>
-  <fonts count="9">
+  <fonts count="10">
     <font><sz val="11"/><color rgb="FF0F172A"/><name val="Calibri"/></font>
     <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
     <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
@@ -279,6 +430,7 @@ function buildStylesXml(): string {
     <font><b/><sz val="11"/><color rgb="FF92400E"/><name val="Calibri"/></font>
     <font><sz val="11"/><color rgb="FF1E293B"/><name val="Calibri"/></font>
     <font><sz val="11"/><color rgb="FF64748B"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FF0A6ED1"/><name val="Calibri"/></font>
   </fonts>
   <fills count="13">
     <fill><patternFill patternType="none"/></fill>
@@ -293,7 +445,7 @@ function buildStylesXml(): string {
     <fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
   </fills>
   <borders count="2">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -308,7 +460,7 @@ function buildStylesXml(): string {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="32">
+  <cellXfs count="41">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
@@ -318,20 +470,20 @@ function buildStylesXml(): string {
     <xf numFmtId="0" fontId="3" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="1" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="8" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="5" fillId="9" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="6" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="4" fillId="7" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="5" fillId="9" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="6" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
     <xf numFmtId="0" fontId="7" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
-    <xf numFmtId="166" fontId="0" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="0" fillId="8" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
     <xf numFmtId="165" fontId="0" fillId="5" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
     <xf numFmtId="165" fontId="0" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>
     <xf numFmtId="0" fontId="8" fillId="12" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center"/><protection locked="1"/></xf>
@@ -341,25 +493,27 @@ function buildStylesXml(): string {
     <xf numFmtId="0" fontId="0" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
     <xf numFmtId="164" fontId="7" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
     <xf numFmtId="165" fontId="7" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="9" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center" wrapText="1"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="6" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="9" fillId="12" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="0" fontId="4" fillId="12" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="center" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="0"/></xf>
+    <xf numFmtId="0" fontId="8" fillId="12" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment vertical="center" wrapText="1"/><protection locked="1"/></xf>
+    <xf numFmtId="164" fontId="8" fillId="12" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
+    <xf numFmtId="165" fontId="8" fillId="12" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1" applyProtection="1"><alignment horizontal="right" vertical="center"/><protection locked="1"/></xf>
   </cellXfs>
   <cellStyles count="1">
     <cellStyle name="Normal" xfId="0" builtinId="0"/>
   </cellStyles>
   <dxfs count="7">
-    <!-- dxfId 0: RED Error Warning -->
     <dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFFFC7CE"/><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>
-    <!-- dxfId 1: AMBER Required Field Warning -->
     <dxf><font><b/><color rgb="FF92400E"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFFEF3C7"/><bgColor rgb="FFFEF3C7"/></patternFill></fill></dxf>
-    <!-- dxfId 2: Fixed Price Ultra-Light Peach (#FDF3EE) -->
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFFDF3EE"/><bgColor rgb="FFFDF3EE"/></patternFill></fill></dxf>
-    <!-- dxfId 3: T&M Ultra-Light Blue (#EEF5FC) -->
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFEEF5FC"/><bgColor rgb="FFEEF5FC"/></patternFill></fill></dxf>
-    <!-- dxfId 4: Periodic Service Ultra-Light Green (#EFF6EC) -->
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFEFF6EC"/><bgColor rgb="FFEFF6EC"/></patternFill></fill></dxf>
-    <!-- dxfId 5: Usage Based Ultra-Light Yellow (#FDF8E7) -->
     <dxf><fill><patternFill patternType="solid"><fgColor rgb="FFFDF8E7"/><bgColor rgb="FFFDF8E7"/></patternFill></fill></dxf>
-    <!-- dxfId 6: Light White Disabled / Non-Editable (#F7F7F7 - ~3% grey) -->
-    <dxf><font><color rgb="FF64748B"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFF7F7F7"/><bgColor rgb="FFF7F7F7"/></patternFill></fill></dxf>
+    <dxf><font><color rgb="FF64748B"/></font><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/><bgColor rgb="FFE2E8F0"/></patternFill></fill></dxf>
   </dxfs>
 </styleSheet>`
 }
@@ -367,7 +521,7 @@ function buildStylesXml(): string {
 function buildLegendSheetXml(input: BillingDueDateTemplateInput): string {
   const startDisp = formatDisplayDate(input.projectStartDate)
   const endDisp = formatDisplayDate(input.projectEndDate)
-  const colAWidth = 22
+  const colAWidth = 24
   const colBWidth = 42
   const colCWidth = 98
   const legendRowHeight = (cells: Array<[string, number]>, minHeight = 20) => {
@@ -384,37 +538,51 @@ function buildLegendSheetXml(input: BillingDueDateTemplateInput): string {
   const legendRows: Array<{ r: number; a: string; b: string; c: string; styleAB: number }> = [
     {
       r: 3,
-      a: 'Work Package ID',
-      b: 'Work Package ID from Project Work Packages',
-      c: 'Existing SAP due dates are pre-loaded as locked rows at the top of Upload Data (skipped automatically on upload). Below them, one starter row per assigned Work Package is pre-filled, followed by extra blank rows with a Work Package ID dropdown so you can add multiple due dates per Work Package. Billing Type auto-fills automatically.',
+      a: 'Work Package Name & Billing Item',
+      b: 'Col B: Work Package Name Dropdown -> Col A & Col C Auto-Fill',
+      c: 'Existing SAP due dates are shown at the top of Upload Data with their Billing Item number, assigned Work Package Names, and live Processing Status. Open rows are editable (Date, Amount for Fixed/Periodic, Service Start/End for Periodic). Billing requested, Invoiced, and Complete rows are locked and greyed out. Below them, blank rows let you select a Work Package Name from the Col B dropdown — Col A (Billing Item), Col C (Billing Type), and Col H (Processing Status) auto-fill automatically.',
       styleAB: 8,
     },
     {
       r: 4,
-      a: 'Billing Type',
-      b: 'Fixed Price',
-      c: 'Date (enter in DD-MMM-YYYY format, e.g. 25-Dec-2026, or YYYY-MM-DD) and Amount (numeric-only > 0) are editable. Service Start Date and Service End Date are grayed out and non-editable.',
-      styleAB: 9,
+      a: 'Cumulative Amount Rule',
+      b: 'Fixed Price & Periodic Service ONLY',
+      c: 'Cumulative total across ALL due dates for a Billing Item (existing untouched SAP rows + edited Open rows + new rows) CANNOT exceed Amount to Be Billed. Entering a higher amount shows a Stop popup alert (and turns RED if pasted — check the Project Work Packages tab for Amount to Be Billed / Remaining Amount). Entering less than Amount to Be Billed (partial / phased schedule) is allowed with AMBER warning on Amount and RED Remaining Amount in the Project Work Packages tab until Remaining Amount reaches 0.',
+      styleAB: 14,
     },
     {
       r: 5,
-      a: 'Billing Type',
-      b: 'T&M',
-      c: 'Date field is editable (enter in DD-MMM-YYYY format, e.g. 25-Dec-2026, or YYYY-MM-DD). Amount, Service Start Date, and Service End Date are grayed out and non-editable.',
-      styleAB: 10,
+      a: 'Processing Status',
+      b: 'Open (A) • New • Billing requested (E) • Invoiced (C) • Complete*',
+      c: 'Open (A): Editable (Date; Amount for Fixed/Periodic; Service Start/End for Periodic). New (blank rows): Editable. Billing requested (E), Invoiced (C), and Complete*: Greyed out & locked read-only (matches live SAP & Manual portal).',
+      styleAB: 14,
     },
     {
       r: 6,
       a: 'Billing Type',
-      b: 'Periodic Service',
-      c: 'Date, Service Start Date, and Service End Date (DD-MMM-YYYY, e.g. 25-Dec-2026, or YYYY-MM-DD) and Amount (numeric > 0) are all editable and required.',
-      styleAB: 11,
+      b: 'Fixed Price',
+      c: 'Date (DD-MMM-YYYY, e.g. 25-Dec-2026) and Amount (numeric-only > 0) are editable. Service Start Date and Service End Date are grayed out and non-editable. Cumulative Amount cannot exceed Amount to Be Billed (Stop popup blocks higher amounts; partial / phased schedule is allowed).',
+      styleAB: 9,
     },
     {
       r: 7,
       a: 'Billing Type',
+      b: 'T&M',
+      c: 'Date field is editable (DD-MMM-YYYY, e.g. 25-Dec-2026). Amount, Service Start Date, and Service End Date are grayed out and non-editable.',
+      styleAB: 10,
+    },
+    {
+      r: 8,
+      a: 'Billing Type',
+      b: 'Periodic Service',
+      c: 'Date, Service Start Date, and Service End Date (DD-MMM-YYYY) and Amount (numeric > 0) are all editable and required. Cumulative Amount cannot exceed Amount to Be Billed (Stop popup blocks higher amounts; partial / phased schedule is allowed).',
+      styleAB: 11,
+    },
+    {
+      r: 9,
+      a: 'Billing Type',
       b: 'Usage Based',
-      c: 'Date field is editable (enter in DD-MMM-YYYY format, e.g. 25-Dec-2026, or YYYY-MM-DD). Amount, Service Start Date, and Service End Date are grayed out and non-editable.',
+      c: 'Date field is editable (DD-MMM-YYYY, e.g. 25-Dec-2026). Amount, Service Start Date, and Service End Date are grayed out and non-editable.',
       styleAB: 12,
     },
   ]
@@ -429,7 +597,7 @@ function buildLegendSheetXml(input: BillingDueDateTemplateInput): string {
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:C7"/>
+  <dimension ref="A1:C9"/>
   <sheetViews><sheetView showGridLines="1" workbookViewId="0"><selection activeCell="A2" sqref="A2"/></sheetView></sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>
@@ -444,12 +612,16 @@ function buildLegendSheetXml(input: BillingDueDateTemplateInput): string {
 </worksheet>`
 }
 
-function buildProjectWorkPackagesSheetXml(entries: ProjectWorkPackageEntry[], projectCurrency: string): string {
+function buildProjectWorkPackagesSheetXml(
+  entries: ProjectWorkPackageEntry[],
+  projectCurrency: string,
+  uploadTotalRows?: number,
+): string {
   const cols = [
     { label: 'S.No', width: 10 },
+    { label: 'Billing Item', width: 16 },
     { label: 'WP ID', width: 24 },
     { label: 'WP Name', width: 38 },
-    { label: 'Billing Item', width: 18 },
     { label: 'Billing Type', width: 32 },
     { label: 'Amount to Be Billed', width: 24 },
     { label: 'Remaining Amount', width: 22 },
@@ -462,14 +634,22 @@ function buildProjectWorkPackagesSheetXml(entries: ProjectWorkPackageEntry[], pr
   entries.forEach((entry, idx) => {
     const r = idx + 2
     const billingTypeText = entry.billingType || '(Not Assigned to Billing Item)'
+    const isFixedOrPeriodic = entry.billingType === 'Fixed Price' || entry.billingType === 'Periodic Service'
+    const useLiveFormula = Boolean(
+      uploadTotalRows && uploadTotalRows >= 2 && entry.billingItemNo && entry.amountToBill !== null && isFixedOrPeriodic,
+    )
+    const remainingCell = useLiveFormula
+      ? `<c r="G${r}" s="4"><f>${escapeXml(`F${r}-SUMIFS('Upload Data'!$E$2:$E$${uploadTotalRows},'Upload Data'!$A$2:$A$${uploadTotalRows},B${r})`)}</f>${entry.remainingAmount !== null ? `<v>${entry.remainingAmount}</v>` : ''}</c>`
+      : (entry.remainingAmount !== null ? numCell(`G${r}`, entry.remainingAmount, 4) : strCell(`G${r}`, '', 2))
+
     rows.push(`<row r="${r}" ht="22" customHeight="1">${[
       numCell(`A${r}`, entry.sno, 2),
-      strCell(`B${r}`, entry.wpId, 2),
-      strCell(`C${r}`, entry.wpName, 2),
-      strCell(`D${r}`, entry.billingItemId || '—', 2),
+      strCell(`B${r}`, entry.billingItemNo || '—', 2),
+      strCell(`C${r}`, entry.wpId, 2),
+      strCell(`D${r}`, entry.wpName, 2),
       strCell(`E${r}`, billingTypeText, 2),
       entry.amountToBill !== null ? numCell(`F${r}`, entry.amountToBill, 4) : strCell(`F${r}`, '', 2),
-      entry.remainingAmount !== null ? numCell(`G${r}`, entry.remainingAmount, 4) : strCell(`G${r}`, '', 2),
+      remainingCell,
       strCell(`H${r}`, entry.currency || projectCurrency, 2),
     ].join('')}</row>`)
   })
@@ -477,8 +657,8 @@ function buildProjectWorkPackagesSheetXml(entries: ProjectWorkPackageEntry[], pr
   if (!entries.length) {
     rows.push(`<row r="2" ht="22" customHeight="1">${[
       numCell('A2', 1, 2),
-      strCell('B2', '(No Work Packages found)', 2),
-      strCell('C2', '', 2),
+      strCell('B2', '—', 2),
+      strCell('C2', '(No Work Packages found)', 2),
       strCell('D2', '', 2),
       strCell('E2', '', 2),
       strCell('F2', '', 4),
@@ -489,10 +669,117 @@ function buildProjectWorkPackagesSheetXml(entries: ProjectWorkPackageEntry[], pr
 
   const colTags = cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${c.width}" customWidth="1"/>`).join('')
   const lastRow = Math.max(2, entries.length + 1)
+  const remainingCfRule = escapeXml(
+    'AND(TRIM($B2)<>"",TRIM($B2)<>"—",OR(ISNUMBER(SEARCH("fixed",$E2)),ISNUMBER(SEARCH("periodic",$E2))),ISNUMBER(G2),ABS(G2)>0.01)',
+  )
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <dimension ref="A1:H${lastRow}"/>
-  <sheetViews><sheetView showGridLines="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A1" sqref="A1"/></sheetView></sheetViews>
+  <sheetViews><sheetView showGridLines="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>
+  <sheetFormatPr defaultRowHeight="22"/>
+  <cols>${colTags}</cols>
+  <sheetData>${rows.join('')}</sheetData>
+  <autoFilter ref="A1:H${lastRow}"/>
+  <conditionalFormatting sqref="G2:G${lastRow}">
+    <cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>${remainingCfRule}</formula></cfRule>
+  </conditionalFormatting>
+</worksheet>`
+}
+
+function buildSampleDataSheetXml(billingItems: BillingItemLookupEntry[]): string {
+  const findItem = (type: BillingItemLookupEntry['billingType']) => billingItems.find(e => e.billingType === type)
+  const fixedItem = findItem('Fixed Price')
+  const tmItem = findItem('T&M')
+  const periodicItem = findItem('Periodic Service')
+  const usageItem = findItem('Usage Based')
+
+  const headerCells = UPLOAD_HEADERS.map((h, i) => strCell(`${colLetter(i)}1`, h.label, 1)).join('')
+  const colTags = UPLOAD_HEADERS.map((h, i) => `<col min="${i + 1}" max="${i + 1}" width="${h.width}" customWidth="1"/>`).join('')
+
+  const sampleAmountFor = (item?: BillingItemLookupEntry, fallback = 50000) => {
+    if (!item) return fallback
+    const refAmt = item.amountToBill > 0 ? item.amountToBill : fallback
+    return Math.round(refAmt * 100) / 100
+  }
+
+  const allTypeSamples: Array<{
+    itemNo: string
+    wps: string
+    bType: 'Fixed Price' | 'T&M' | 'Periodic Service' | 'Usage Based'
+    date: string
+    amount: number | null
+    start: string
+    end: string
+  }> = [
+    {
+      itemNo: fixedItem?.billingItemNo || '1',
+      wps: fixedItem?.workPackageNames || 'WP Test 01',
+      bType: 'Fixed Price',
+      date: '2026-11-01',
+      amount: sampleAmountFor(fixedItem, 50000),
+      start: '',
+      end: '',
+    },
+    {
+      itemNo: tmItem?.billingItemNo || '2',
+      wps: tmItem?.workPackageNames || 'WP Test 02',
+      bType: 'T&M',
+      date: '2026-11-01',
+      amount: null,
+      start: '',
+      end: '',
+    },
+    {
+      itemNo: periodicItem?.billingItemNo || '3',
+      wps: periodicItem?.workPackageNames || 'WP Test 03',
+      bType: 'Periodic Service',
+      date: '2026-11-01',
+      amount: sampleAmountFor(periodicItem, 50000),
+      start: '2026-10-01',
+      end: '2026-10-30',
+    },
+    {
+      itemNo: usageItem?.billingItemNo || '4',
+      wps: usageItem?.workPackageNames || 'WP Test 04',
+      bType: 'Usage Based',
+      date: '2026-11-01',
+      amount: null,
+      start: '',
+      end: '',
+    },
+  ]
+
+  const sampleRowsSpec = allTypeSamples
+
+  const rows: string[] = [`<row r="1" ht="30" customHeight="1">${headerCells}</row>`]
+
+  sampleRowsSpec.forEach((item, idx) => {
+    const r = idx + 2
+    const rowStyle = item.bType === 'Fixed Price' ? 9 : item.bType === 'T&M' ? 10 : item.bType === 'Periodic Service' ? 11 : 12
+    const dateStyle = item.bType === 'Fixed Price' ? 19 : item.bType === 'T&M' ? 20 : item.bType === 'Periodic Service' ? 21 : 22
+    const amountCell = item.amount !== null
+      ? numCell(`E${r}`, item.amount, item.bType === 'Fixed Price' ? 23 : 24)
+      : strCell(`E${r}`, '', 25)
+    const startCell = item.bType === 'Periodic Service' ? dateCell(`F${r}`, item.start, 21) : strCell(`F${r}`, '', 25)
+    const endCell = item.bType === 'Periodic Service' ? dateCell(`G${r}`, item.end, 21) : strCell(`G${r}`, '', 25)
+    const ht = estimateWrapRowHeight(item.wps)
+    rows.push(`<row r="${r}" ht="${ht}" customHeight="1">${[
+      strCell(`A${r}`, item.itemNo, rowStyle),
+      strCell(`B${r}`, item.wps, rowStyle),
+      strCell(`C${r}`, item.bType, rowStyle),
+      dateCell(`D${r}`, item.date, dateStyle),
+      amountCell,
+      startCell,
+      endCell,
+      strCell(`H${r}`, 'Open', 34),
+    ].join('')}</row>`)
+  })
+
+  const lastRow = sampleRowsSpec.length + 1
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:H${lastRow}"/>
+  <sheetViews><sheetView showGridLines="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>${colTags}</cols>
   <sheetData>${rows.join('')}</sheetData>
@@ -500,69 +787,25 @@ function buildProjectWorkPackagesSheetXml(entries: ProjectWorkPackageEntry[], pr
 </worksheet>`
 }
 
-function buildSampleDataSheetXml(entries: ProjectWorkPackageEntry[]): string {
-  const findEntry = (type: ProjectWorkPackageEntry['billingType']) => entries.find(e => e.billingType === type)
-  const fixedWp = findEntry('Fixed Price')?.wpId || '2'
-  const tmWp = findEntry('T&M')?.wpId || '1'
-  const periodicWp = findEntry('Periodic Service')?.wpId || '3'
-  const usageWp = findEntry('Usage Based')?.wpId || '4'
-
-  const headerCells = UPLOAD_HEADERS.map((h, i) => strCell(`${colLetter(i)}1`, h.label, 1)).join('')
-  const colTags = UPLOAD_HEADERS.map((h, i) => `<col min="${i + 1}" max="${i + 1}" width="${h.width}" customWidth="1"/>`).join('')
-
-  const sampleRowsSpec: Array<{
-    wp: string
-    bType: 'Fixed Price' | 'T&M' | 'Periodic Service' | 'Usage Based'
-    date: string
-    amount: number | null
-    start: string
-    end: string
-  }> = [
-    // 1 sample row for each of the 4 Billing Types
-    { wp: fixedWp, bType: 'Fixed Price', date: '2026-11-01', amount: 100000, start: '', end: '' },
-    { wp: tmWp, bType: 'T&M', date: '2026-11-01', amount: null, start: '', end: '' },
-    { wp: periodicWp, bType: 'Periodic Service', date: '2026-11-01', amount: 200000, start: '2026-10-01', end: '2026-10-30' },
-    { wp: usageWp, bType: 'Usage Based', date: '2026-11-01', amount: null, start: '', end: '' },
-  ]
-
-  const rows: string[] = [`<row r="1" ht="30" customHeight="1">${headerCells}</row>`]
-
-  sampleRowsSpec.forEach((item, idx) => {
-    const r = idx + 2
-    const dateStyle = item.bType === 'Fixed Price' ? 19 : item.bType === 'T&M' ? 20 : item.bType === 'Periodic Service' ? 21 : 22
-    const amountCell = item.amount !== null
-      ? numCell(`D${r}`, item.amount, item.bType === 'Fixed Price' ? 23 : 24)
-      : strCell(`D${r}`, '', 25)
-    const startCell = item.bType === 'Periodic Service' ? dateCell(`E${r}`, item.start, 21) : strCell(`E${r}`, '', 25)
-    const endCell = item.bType === 'Periodic Service' ? dateCell(`F${r}`, item.end, 21) : strCell(`F${r}`, '', 25)
-    rows.push(`<row r="${r}" ht="22" customHeight="1">${[
-      strCell(`A${r}`, item.wp, 18),
-      strCell(`B${r}`, item.bType, 18),
-      dateCell(`C${r}`, item.date, dateStyle),
-      amountCell,
-      startCell,
-      endCell,
-    ].join('')}</row>`)
-  })
-
-  const lastRow = sampleRowsSpec.length + 1
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:F${lastRow}"/>
-  <sheetViews><sheetView showGridLines="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A1" sqref="A1"/></sheetView></sheetViews>
-  <sheetFormatPr defaultRowHeight="22"/>
-  <cols>${colTags}</cols>
-  <sheetData>${rows.join('')}</sheetData>
-  <autoFilter ref="A1:F${lastRow}"/>
-</worksheet>`
-}
-
-function buildDropdownValuesSheetXml(wpIds: string[]): string {
-  const itemList = wpIds.length ? wpIds : ['(No Billing Work Packages found in SAP)']
-  const maxRows = Math.max(itemList.length, 1)
+function buildDropdownValuesSheetXml(billingItems: BillingItemLookupEntry[]): string {
+  const items = billingItems.length
+    ? billingItems
+    : [{
+      billingItemNo: '(No Billing Items found in SAP)',
+      workPackageNames: '',
+      billingType: 'Fixed Price' as const,
+      amountToBill: 0,
+      remainingAmount: null,
+      currency: 'INR',
+    }]
+  const maxRows = Math.max(items.length, 1)
 
   const headers = [
-    'Work Package IDs',
+    'Billing Item',
+    'Assigned Work Package Names',
+    'Billing Type',
+    'Amount to Be Billed',
+    'Remaining Amount',
     'Not Applicable',
   ]
   const rows: string[] = [
@@ -571,45 +814,86 @@ function buildDropdownValuesSheetXml(wpIds: string[]): string {
 
   for (let i = 0; i < maxRows; i += 1) {
     const r = i + 2
+    const item = items[i]
     const cells: string[] = []
-    if (itemList[i] !== undefined) cells.push(strCell(`A${r}`, itemList[i], 2))
+    if (item) {
+      const isFixedOrPeriodic = item.billingType === 'Fixed Price' || item.billingType === 'Periodic Service'
+      cells.push(strCell(`A${r}`, item.billingItemNo, 37))
+      cells.push(strCell(`B${r}`, item.workPackageNames, 2))
+      cells.push(strCell(`C${r}`, item.billingType, 2))
+      cells.push(isFixedOrPeriodic ? numCell(`D${r}`, item.amountToBill, 4) : numCell(`D${r}`, 0, 4))
+      if (item.remainingAmount !== null) cells.push(numCell(`E${r}`, item.remainingAmount, 4))
+    }
     rows.push(`<row r="${r}">${cells.join('')}</row>`)
   }
 
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:B${maxRows + 1}"/>
+  <dimension ref="A1:F${maxRows + 1}"/>
   <sheetViews><sheetView workbookViewId="0"/></sheetViews>
   <sheetFormatPr defaultRowHeight="18"/>
   <cols>
-    <col min="1" max="1" width="32" customWidth="1"/>
-    <col min="2" max="2" width="16" customWidth="1"/>
+    <col min="1" max="1" width="18" customWidth="1"/>
+    <col min="2" max="2" width="44" customWidth="1"/>
+    <col min="3" max="3" width="22" customWidth="1"/>
+    <col min="4" max="4" width="22" customWidth="1"/>
+    <col min="5" max="5" width="22" customWidth="1"/>
+    <col min="6" max="6" width="16" customWidth="1"/>
   </cols>
   <sheetData>${rows.join('')}</sheetData>
 </worksheet>`
 }
 
+function contiguousRowRuns(rowNumbers: number[]): Array<[number, number]> {
+  if (!rowNumbers.length) return []
+  const sorted = [...new Set(rowNumbers)].sort((a, b) => a - b)
+  const runs: Array<[number, number]> = []
+  let start = sorted[0]
+  let end = sorted[0]
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] === end + 1) {
+      end = sorted[i]
+    } else {
+      runs.push([start, end])
+      start = sorted[i]
+      end = sorted[i]
+    }
+  }
+  runs.push([start, end])
+  return runs
+}
+
 function buildUploadDataSheetXml(
-  entries: ProjectWorkPackageEntry[],
-  refLastRow: number,
+  billingItems: BillingItemLookupEntry[],
+  itemEndRow: number,
   contracts: BillingContract[],
   resultRows?: BillingDueDateResultExportRow[],
-): string {
+): { xml: string; totalRows: number } {
   const includeResults = Array.isArray(resultRows)
   const headers = includeResults ? [...UPLOAD_HEADERS, ...RESULT_EXTRA_HEADERS] : [...UPLOAD_HEADERS]
   const lastCol = colLetter(headers.length - 1)
-  const assignedEntries = entries.filter(e => e.billingItemId && e.billingType)
+  const dimLastCol = lastCol
+  const wpByItemNo = new Map(billingItems.map(item => [item.billingItemNo.toUpperCase(), item]))
+
   const existingDueRows: Array<{
-    wpId: string
+    billingItemNo: string
+    workPackageNames: string
     billingType: 'Fixed Price' | 'T&M' | 'Periodic Service' | 'Usage Based'
     dateIso: string
     amount: number | null
     serviceStartIso: string
     serviceEndIso: string
+    processingStatus: string
+    billingPlanItem: string
+    isLocked: boolean
   }> = []
+
   if (!includeResults) {
-    for (const contract of contracts || []) {
-      const wpId = formatBillingItemOptionLabel(contract)
+    for (let idx = 0; idx < (contracts || []).length; idx += 1) {
+      const contract = contracts[idx]
+      const billingItemNo = normalizeBillingItemNumber(contract.id) || String(idx + 1)
+      const billingItemEntry = billingItems.find(e => e.billingItemNo.toUpperCase() === billingItemNo.toUpperCase())
+      const workPackageNames = billingItemEntry?.workPackageNames || formatBillingItemWorkPackageNames(contract)
       const billingType = normalizeDueDateBillingTypeLabel(contract.contractType)
       const isFixedOrPeriodic = billingType === 'Fixed Price' || billingType === 'Periodic Service'
       const isPeriodic = billingType === 'Periodic Service'
@@ -617,167 +901,273 @@ function buildUploadDataSheetXml(
         const dateIso = normalizeSapDateToIso(due.date)
         if (!dateIso) continue
         const amt = isFixedOrPeriodic && String(due.amount || '').trim() ? parseNumeric(due.amount) : null
+        const processingStatus = normalizeBillingDueDateProcessingStatus(due.processingStatus) || 'Open'
+        const uriKey = String(due.sapPlanUri || '').match(/BillingPlanItem='([^']+)'/i)?.[1] || ''
+        const billingPlanItem = String(due.billingPlanItem || uriKey).trim()
         existingDueRows.push({
-          wpId,
+          billingItemNo,
+          workPackageNames,
           billingType,
           dateIso,
           amount: amt !== null && amt > 0 ? amt : null,
           serviceStartIso: isPeriodic ? normalizeSapDateToIso(due.serviceStart) : '',
           serviceEndIso: isPeriodic ? normalizeSapDateToIso(due.serviceEnd) : '',
+          processingStatus,
+          billingPlanItem,
+          isLocked: isProcessedBillingDueDateStatus(processingStatus),
         })
       }
     }
   }
+
   const newStartRow = includeResults ? 2 : existingDueRows.length + 2
-  const extraBlankStartRow = includeResults ? resultRows.length + 2 : newStartRow + assignedEntries.length
   const totalRows = includeResults
     ? Math.max(resultRows.length + 1, 2)
-    : Math.max(existingDueRows.length + assignedEntries.length + 101, 2)
+    : Math.max(existingDueRows.length + Math.max(billingItems.length, 100) + 1, 2)
 
   const colTags = headers.map((h, i) => `<col min="${i + 1}" max="${i + 1}" width="${h.width}" customWidth="1"/>`).join('')
   const headerCells = headers.map((h, i) => strCell(`${colLetter(i)}1`, h.label, 1)).join('')
 
-  // Auto-lookup Billing Type from 'Project Work Packages' whether Col A has WP ID (Col B), S.No (Col A), or Billing Item ID (Col D)
+  // Auto-lookup Billing Item (Col A) & Billing Type (Col C) from 'Dropdown Values' sheet by Col B (Work Package Name)
+  const autoBillingItemFormulaFor = (r: number) =>
+    `IF(TRIM($B${r})="","",IFERROR(INDEX('Dropdown Values'!$A$2:$A$${itemEndRow},MATCH(TRIM($B${r}),'Dropdown Values'!$B$2:$B$${itemEndRow},0)),""))`
   const autoBillingTypeFormulaFor = (r: number) =>
-    `IF(TRIM($A${r})="","",IFERROR(INDEX('Project Work Packages'!$E$2:$E$${refLastRow},MATCH(TRIM($A${r}),'Project Work Packages'!$B$2:$B$${refLastRow},0)),IFERROR(INDEX('Project Work Packages'!$E$2:$E$${refLastRow},MATCH($A${r},'Project Work Packages'!$A$2:$A$${refLastRow},0)),IFERROR(INDEX('Project Work Packages'!$E$2:$E$${refLastRow},MATCH(TRIM($A${r}),'Project Work Packages'!$D$2:$D$${refLastRow},0)),""))))`
+    `IF(TRIM($B${r})="","",IFERROR(INDEX('Dropdown Values'!$C$2:$C$${itemEndRow},MATCH(TRIM($B${r}),'Dropdown Values'!$B$2:$B$${itemEndRow},0)),""))`
+  // Workbook-scoped named-range lookup (zero hidden/extra columns, zero cross-sheet '!' in CF/DV)
+  const billableLimitExprFor = (r: number) =>
+    `IFERROR(INDEX(BD_Limits,MATCH(TRIM($A${r}),BD_Items,0)),0)`
+
+  const newRowProcessingStatusFormula = (r: number) =>
+    `IF(AND(TRIM($B${r})="",TRIM($D${r})=""),"","New")`
 
   const rowsXml: string[] = [`<row r="1" ht="30" customHeight="1">${headerCells}</row>`]
+  const nonSuccessResultRows: number[] = []
 
+  const existingOpenRows: number[] = []
   if (includeResults) {
     resultRows.forEach((row, idx) => {
       const r = idx + 2
       const statusLower = (row.status || '').trim().toLowerCase()
       const isSuccess = statusLower === 'success'
+      if (!isSuccess) nonSuccessResultRows.push(r)
       const statusStyle = isSuccess ? 15 : statusLower === 'failed' ? 16 : statusLower ? 17 : 29
       const normType = row.contractType ? normalizeDueDateBillingTypeLabel(row.contractType) : ''
+      const hasKnownType = Boolean(row.contractType && row.contractType !== '—')
       const isFixedOrPeriodic = normType === 'Fixed Price' || normType === 'Periodic Service'
       const isPeriodic = normType === 'Periodic Service'
-      const wpStyle = isSuccess ? 26 : 18
-      const dateStyle = isSuccess ? 27 : 3
-      const amountStyle = isSuccess ? 28 : (isFixedOrPeriodic ? 4 : 25)
-      const serviceDateStyle = isSuccess ? 27 : (isPeriodic ? 3 : 25)
+      const rowProcessingStatus = normalizeBillingDueDateProcessingStatus(row.processingStatus) || (isSuccess ? 'Open' : 'New')
+      const rowLockedInSap = isProcessedBillingDueDateStatus(rowProcessingStatus)
+      const itemNo = normalizeBillingItemNumber(row.billingItem)
+      const lookupEntry = itemNo ? wpByItemNo.get(itemNo.toUpperCase()) : undefined
+      const displayWpNames = lookupEntry?.workPackageNames || row.billingItemLabel || ''
+      const isEditableNewResult = !isSuccess && !rowLockedInSap && !row.billingPlanItem
+      const itemStyle = isSuccess ? 26 : (rowLockedInSap ? 38 : 18)
+      const wpStyle = isSuccess ? 26 : (rowLockedInSap ? 38 : (isEditableNewResult ? 2 : 18))
+      const typeStyle = isSuccess ? 26 : (rowLockedInSap ? 38 : 18)
+      const dateStyle = isSuccess ? 27 : (rowLockedInSap ? 39 : 3)
+      const rawAmtTrimmed = row.amount.replace(/,/g, '').trim()
+      const hasAmountInput = Boolean(rawAmtTrimmed)
+      const hasServiceDateInput = Boolean(row.serviceStart.trim() || row.serviceEnd.trim())
+      const amountStyle = isSuccess ? 28 : (rowLockedInSap ? (isFixedOrPeriodic ? 40 : 25) : (isFixedOrPeriodic || !hasKnownType || hasAmountInput ? 4 : 25))
+      const serviceDateStyle = isSuccess ? 27 : (rowLockedInSap ? (isPeriodic ? 39 : 25) : (isPeriodic || !hasKnownType || hasServiceDateInput ? 3 : 25))
       const metaStyle = isSuccess ? 26 : 29
-      const parsedAmount = row.amount.trim() ? parseNumeric(row.amount) : null
-      rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${[
-        strCell(`A${r}`, row.billingItemLabel, wpStyle),
+      const procStyle = isSuccess ? 26 : processingStatusStyleIndex(rowProcessingStatus)
+      const parsedAmount = rawAmtTrimmed ? Number(rawAmtTrimmed) : null
+      const isStrictPositiveAmount = /^\d{1,13}(?:\.\d{1,2})?$/.test(rawAmtTrimmed) && parsedAmount !== null && Number.isFinite(parsedAmount) && parsedAmount > 0
+      const ht = estimateWrapRowHeight(displayWpNames)
+      rowsXml.push(`<row r="${r}" ht="${ht}" customHeight="1">${[
+        isEditableNewResult
+          ? formulaStrCell(`A${r}`, autoBillingItemFormulaFor(r), itemStyle, itemNo)
+          : strCell(`A${r}`, itemNo, itemStyle),
+        strCell(`B${r}`, displayWpNames, wpStyle),
         isSuccess
-          ? strCell(`B${r}`, normType, 26)
-          : formulaStrCell(`B${r}`, autoBillingTypeFormulaFor(r), 18, normType),
-        dateCell(`C${r}`, row.billingDueDate, dateStyle),
-        parsedAmount !== null && parsedAmount > 0 ? numCell(`D${r}`, parsedAmount, amountStyle) : strCell(`D${r}`, '', amountStyle),
-        dateCell(`E${r}`, row.serviceStart, serviceDateStyle),
-        dateCell(`F${r}`, row.serviceEnd, serviceDateStyle),
-        strCell(`G${r}`, row.billingPlanItem || '', metaStyle),
-        strCell(`H${r}`, row.status || '', statusStyle),
-        strCell(`I${r}`, row.reason || '', metaStyle),
+          ? strCell(`C${r}`, normType, 26)
+          : (rowLockedInSap
+            ? strCell(`C${r}`, hasKnownType ? normType : '', typeStyle)
+            : formulaStrCell(`C${r}`, autoBillingTypeFormulaFor(r), typeStyle, hasKnownType ? normType : '')),
+        dateCell(`D${r}`, row.billingDueDate, dateStyle),
+        isStrictPositiveAmount ? numCell(`E${r}`, parsedAmount, amountStyle) : strCell(`E${r}`, rawAmtTrimmed, amountStyle),
+        dateCell(`F${r}`, row.serviceStart, serviceDateStyle),
+        dateCell(`G${r}`, row.serviceEnd, serviceDateStyle),
+        strCell(`H${r}`, rowProcessingStatus, procStyle),
+        strCell(`I${r}`, row.billingPlanItem || '', metaStyle),
+        strCell(`J${r}`, row.status || '', statusStyle),
+        strCell(`K${r}`, row.reason || '', metaStyle),
       ].join('')}</row>`)
     })
   } else {
-    // 1. Pre-load existing SAP Billing Due Dates as locked (read-only) rows at the top
+    // 1. Pre-load existing SAP Billing Due Dates (strictly A–H, zero hidden/extra columns):
+    //    - Open rows: editable Date (and Amount for Fixed/Periodic, Service Start/End for Periodic)
+    //    - Billing requested / Invoiced / Complete rows: greyed out & locked read-only
     existingDueRows.forEach((existing, idx) => {
       const r = idx + 2
       const isFixedOrPeriodic = existing.billingType === 'Fixed Price' || existing.billingType === 'Periodic Service'
       const isPeriodic = existing.billingType === 'Periodic Service'
-      rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${[
-        strCell(`A${r}`, existing.wpId, 18),
-        strCell(`B${r}`, existing.billingType, 18),
-        dateCell(`C${r}`, existing.dateIso, 30),
+      const isOpenEditable = !existing.isLocked
+      if (isOpenEditable) existingOpenRows.push(r)
+      const procStyle = processingStatusStyleIndex(existing.processingStatus)
+      const readOnlyMetaStyle = isOpenEditable ? 18 : 38
+      const dateStyle = isOpenEditable ? 3 : 39
+      const amountStyle = isFixedOrPeriodic ? (isOpenEditable ? 4 : 40) : 25
+      const serviceDateStyle = isPeriodic ? (isOpenEditable ? 3 : 39) : 25
+      const ht = estimateWrapRowHeight(existing.workPackageNames)
+      rowsXml.push(`<row r="${r}" ht="${ht}" customHeight="1">${[
+        strCell(`A${r}`, existing.billingItemNo, readOnlyMetaStyle),
+        strCell(`B${r}`, existing.workPackageNames, readOnlyMetaStyle),
+        strCell(`C${r}`, existing.billingType, readOnlyMetaStyle),
+        dateCell(`D${r}`, existing.dateIso, dateStyle),
         isFixedOrPeriodic && existing.amount !== null
-          ? numCell(`D${r}`, existing.amount, 31)
-          : strCell(`D${r}`, '', 25),
+          ? numCell(`E${r}`, existing.amount, amountStyle)
+          : strCell(`E${r}`, '', amountStyle),
         isPeriodic && existing.serviceStartIso
-          ? dateCell(`E${r}`, existing.serviceStartIso, 30)
-          : strCell(`E${r}`, '', 25),
+          ? dateCell(`F${r}`, existing.serviceStartIso, serviceDateStyle)
+          : strCell(`F${r}`, '', serviceDateStyle),
         isPeriodic && existing.serviceEndIso
-          ? dateCell(`F${r}`, existing.serviceEndIso, 30)
-          : strCell(`F${r}`, '', 25),
+          ? dateCell(`G${r}`, existing.serviceEndIso, serviceDateStyle)
+          : strCell(`G${r}`, '', serviceDateStyle),
+        strCell(`H${r}`, existing.processingStatus, procStyle),
       ].join('')}</row>`)
     })
 
-    // 2. Editable starter rows (1 per assigned WP) + 100 extra blank rows with WP ID dropdown so users can add multiple due dates per WP
+    // 2. Blank editable rows with Work Package Name dropdown in Col B
+    //    Col A (Billing Item), Col C (Billing Type) & Col H (Processing Status) stay blank until user selects a Work Package Name in Col B
     for (let r = newStartRow; r <= totalRows; r += 1) {
-      const defaultEntry = assignedEntries[r - newStartRow]
-      const isStarterRow = Boolean(defaultEntry)
-      const defaultWpId = defaultEntry ? defaultEntry.wpId : ''
-      const defaultBillingType = defaultEntry ? defaultEntry.billingType : ''
-      const isFixedOrPeriodic = defaultBillingType === 'Fixed Price' || defaultBillingType === 'Periodic Service'
-      const isPeriodic = defaultBillingType === 'Periodic Service'
-      const wpCellStyle = isStarterRow ? 18 : 2
-      const dateCellStyle = 3
-      const amountCellStyle = isStarterRow ? (isFixedOrPeriodic ? 4 : 25) : 4
-      const serviceDateCellStyle = isStarterRow ? (isPeriodic ? 3 : 25) : 3
       rowsXml.push(`<row r="${r}" ht="22" customHeight="1">${[
-        strCell(`A${r}`, defaultWpId, wpCellStyle),
-        formulaStrCell(`B${r}`, autoBillingTypeFormulaFor(r), 18, defaultBillingType),
-        strCell(`C${r}`, '', dateCellStyle),
-        strCell(`D${r}`, '', amountCellStyle),
-        strCell(`E${r}`, '', serviceDateCellStyle),
-        strCell(`F${r}`, '', serviceDateCellStyle),
+        formulaStrCell(`A${r}`, autoBillingItemFormulaFor(r), 18, ''),
+        strCell(`B${r}`, '', 2),
+        formulaStrCell(`C${r}`, autoBillingTypeFormulaFor(r), 18, ''),
+        strCell(`D${r}`, '', 3),
+        strCell(`E${r}`, '', 4),
+        strCell(`F${r}`, '', 3),
+        strCell(`G${r}`, '', 3),
+        formulaStrCell(`H${r}`, newRowProcessingStatusFormula(r), 33, ''),
       ].join('')}</row>`)
     }
   }
 
-  const cfStart = newStartRow
+  const cfStart = 2
   const cfEnd = Math.max(totalRows, cfStart)
-  const fixedMatch = `ISNUMBER(SEARCH("fixed",$B${cfStart}))`
-  const tmMatch = `OR(ISNUMBER(SEARCH("t&m",$B${cfStart})),ISNUMBER(SEARCH("time",$B${cfStart})))`
-  const periodicMatch = `ISNUMBER(SEARCH("periodic",$B${cfStart}))`
-  const usageMatch = `ISNUMBER(SEARCH("usage",$B${cfStart}))`
-  const guard = (expr: string) => escapeXml(includeResults ? `AND($H${cfStart}<>"Success",${expr})` : expr)
+  const fixedMatch = `ISNUMBER(SEARCH("fixed",$C${cfStart}))`
+  const tmMatch = `OR(ISNUMBER(SEARCH("t&m",$C${cfStart})),ISNUMBER(SEARCH("time",$C${cfStart})))`
+  const periodicMatch = `ISNUMBER(SEARCH("periodic",$C${cfStart}))`
+  const usageMatch = `ISNUMBER(SEARCH("usage",$C${cfStart}))`
+  const notProcessedGuard = `TRIM(UPPER($H${cfStart}))<>"E",TRIM(UPPER($H${cfStart}))<>"C",ISERR(SEARCH("invoiced",$H${cfStart})),ISERR(SEARCH("requested",$H${cfStart})),ISERR(SEARCH("complete",$H${cfStart}))`
+  const guard = (expr: string) => escapeXml(
+    includeResults
+      ? `AND($J${cfStart}<>"Success",${notProcessedGuard},${expr})`
+      : `AND(${notProcessedGuard},${expr})`,
+  )
+  const cumulativeAmtForItem = `SUMIF($A$2:$A$${cfEnd},$A${cfStart},$E$2:$E$${cfEnd})`
+  const openOrNewGuard = `OR($H${cfStart}="Open",$H${cfStart}="New")`
+  const fixedOrPeriodicPrefix = `OR(LEFT($C${cfStart},5)="Fixed",LEFT($C${cfStart},8)="Periodic")`
+  const dupDateExpr = `AND(ISNUMBER($D${cfStart}),OR(AND(TRIM($A${cfStart})<>"",COUNTIFS($A$2:$A$${cfEnd},$A${cfStart},$D$2:$D$${cfEnd},$D${cfStart})>1),AND(TRIM($B${cfStart})<>"",COUNTIFS($B$2:$B$${cfEnd},$B${cfStart},$D$2:$D$${cfEnd},$D${cfStart})>1)))`
+  const cumulativeCfRules = !includeResults
+    ? `
+    <cfRule type="expression" dxfId="0" priority="14" stopIfTrue="1"><formula>${escapeXml(`AND(${openOrNewGuard},${fixedOrPeriodicPrefix},ISNUMBER(E${cfStart}),E${cfStart}>0,${cumulativeAmtForItem}>${billableLimitExprFor(cfStart)}+0.01)`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="1" priority="15" stopIfTrue="1"><formula>${escapeXml(`AND(${openOrNewGuard},${fixedOrPeriodicPrefix},ISNUMBER(E${cfStart}),E${cfStart}>0,${cumulativeAmtForItem}<${billableLimitExprFor(cfStart)}-0.01)`)}</formula></cfRule>`
+    : ''
 
   const conditionalFormattingXml = cfStart <= totalRows ? `
-  <conditionalFormatting sqref="F${cfStart}:F${cfEnd}">
-    <cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>${guard(`AND(ISNUMBER(E${cfStart}),ISNUMBER(F${cfStart}),F${cfStart}<E${cfStart})`)}</formula></cfRule>
+  <conditionalFormatting sqref="A${cfStart}:B${cfEnd}">
+    <cfRule type="expression" dxfId="0" priority="2" stopIfTrue="1"><formula>${guard(dupDateExpr)}</formula></cfRule>
   </conditionalFormatting>
   <conditionalFormatting sqref="D${cfStart}:D${cfEnd}">
-    <cfRule type="expression" dxfId="0" priority="2" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${fixedMatch},${periodicMatch}),TRIM(D${cfStart})<>"",OR(NOT(ISNUMBER(D${cfStart})),D${cfStart}<=0))`)}</formula></cfRule>
-    <cfRule type="expression" dxfId="0" priority="3" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${tmMatch},${usageMatch}),OR(ISNUMBER(D${cfStart}),TRIM(D${cfStart})<>""))`)}</formula></cfRule>
-    <cfRule type="expression" dxfId="6" priority="4" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${tmMatch},${usageMatch}))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="0" priority="1" stopIfTrue="1"><formula>${guard(dupDateExpr)}</formula></cfRule>
+    <cfRule type="expression" dxfId="0" priority="3" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(AND(ISNUMBER(D${cfStart}),OR(D${cfStart}<DATE(2000,1,1),D${cfStart}>DATE(2199,12,31))),AND(NOT(ISNUMBER(D${cfStart})),TRIM(D${cfStart})<>"")))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="3" priority="4" stopIfTrue="1"><formula>${guard(tmMatch)}</formula></cfRule>
+    <cfRule type="expression" dxfId="5" priority="5" stopIfTrue="1"><formula>${guard(usageMatch)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="E${cfStart}:F${cfEnd}">
-    <cfRule type="expression" dxfId="0" priority="5" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",NOT(${periodicMatch}),OR(ISNUMBER(E${cfStart}),TRIM(E${cfStart})<>"",ISNUMBER(F${cfStart}),TRIM(F${cfStart})<>""))`)}</formula></cfRule>
-    <cfRule type="expression" dxfId="6" priority="6" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${fixedMatch},${tmMatch},${usageMatch}))`)}</formula></cfRule>
+  <conditionalFormatting sqref="F${cfStart}:F${cfEnd}">
+    <cfRule type="expression" dxfId="0" priority="6" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",${periodicMatch},TRIM(F${cfStart})<>"",OR(NOT(ISNUMBER(F${cfStart})),F${cfStart}<DATE(2000,1,1),F${cfStart}>DATE(2199,12,31)))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="0" priority="7" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",NOT(${periodicMatch}),OR(ISNUMBER(F${cfStart}),TRIM(F${cfStart})<>""))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="6" priority="8" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${fixedMatch},${tmMatch},${usageMatch}))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="C${cfStart}:D${cfEnd}">
-    <cfRule type="expression" dxfId="2" priority="7" stopIfTrue="1"><formula>${guard(fixedMatch)}</formula></cfRule>
+  <conditionalFormatting sqref="G${cfStart}:G${cfEnd}">
+    <cfRule type="expression" dxfId="0" priority="9" stopIfTrue="1"><formula>${guard(`AND(ISNUMBER(F${cfStart}),ISNUMBER(G${cfStart}),G${cfStart}<F${cfStart})`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="0" priority="10" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",${periodicMatch},TRIM(G${cfStart})<>"",OR(NOT(ISNUMBER(G${cfStart})),G${cfStart}<DATE(2000,1,1),G${cfStart}>DATE(2199,12,31)))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="0" priority="11" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",NOT(${periodicMatch}),OR(ISNUMBER(G${cfStart}),TRIM(G${cfStart})<>""))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="6" priority="12" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${fixedMatch},${tmMatch},${usageMatch}))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="C${cfStart}:C${cfEnd}">
-    <cfRule type="expression" dxfId="3" priority="8" stopIfTrue="1"><formula>${guard(tmMatch)}</formula></cfRule>
+  <conditionalFormatting sqref="E${cfStart}:E${cfEnd}">
+    <cfRule type="expression" dxfId="0" priority="13" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${fixedMatch},${periodicMatch}),TRIM(E${cfStart})<>"",OR(NOT(ISNUMBER(E${cfStart})),E${cfStart}<=0))`)}</formula></cfRule>
+    ${cumulativeCfRules}
+    <cfRule type="expression" dxfId="0" priority="16" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${tmMatch},${usageMatch}),OR(ISNUMBER(E${cfStart}),TRIM(E${cfStart})<>""))`)}</formula></cfRule>
+    <cfRule type="expression" dxfId="6" priority="17" stopIfTrue="1"><formula>${guard(`AND(TRIM($A${cfStart})<>"",OR(${tmMatch},${usageMatch}))`)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="C${cfStart}:F${cfEnd}">
-    <cfRule type="expression" dxfId="4" priority="9" stopIfTrue="1"><formula>${guard(periodicMatch)}</formula></cfRule>
+  <conditionalFormatting sqref="D${cfStart}:E${cfEnd}">
+    <cfRule type="expression" dxfId="2" priority="18" stopIfTrue="1"><formula>${guard(fixedMatch)}</formula></cfRule>
   </conditionalFormatting>
-  <conditionalFormatting sqref="C${cfStart}:C${cfEnd}">
-    <cfRule type="expression" dxfId="5" priority="10" stopIfTrue="1"><formula>${guard(usageMatch)}</formula></cfRule>
+  <conditionalFormatting sqref="D${cfStart}:G${cfEnd}">
+    <cfRule type="expression" dxfId="4" priority="19" stopIfTrue="1"><formula>${guard(periodicMatch)}</formula></cfRule>
   </conditionalFormatting>` : ''
 
-  const amountAllowedFormula = `AND(OR(${fixedMatch},${periodicMatch}),ISNUMBER(D${cfStart}),D${cfStart}>0)`
-  const serviceStartAllowedFormula = `AND(${periodicMatch},ISNUMBER(E${cfStart}),E${cfStart}>DATE(2000,1,1))`
-  const serviceEndAllowedFormula = `AND(${periodicMatch},ISNUMBER(F${cfStart}),F${cfStart}>DATE(2000,1,1),IF(ISNUMBER(E${cfStart}),F${cfStart}>=E${cfStart},TRUE))`
-
   const validations: string[] = []
-  if (!includeResults && extraBlankStartRow <= totalRows) {
-    validations.push(`<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Work Package ID" error="Select a valid assigned Work Package ID from the dropdown." sqref="A${extraBlankStartRow}:A${totalRows}"><formula1>BD_WorkPackages</formula1></dataValidation>`)
-  }
-  if (cfStart <= totalRows) {
+  const pushRowValidations = (startRow: number, endRow: number, includeBillingItemDropdown = false) => {
+    const valRow = startRow
+    const colRange = (col: string) => (startRow === endRow ? `${col}${startRow}` : `${col}${startRow}:${col}${endRow}`)
+    const vFixedMatch = `ISNUMBER(SEARCH("fixed",$C${valRow}))`
+    const vPeriodicMatch = `ISNUMBER(SEARCH("periodic",$C${valRow}))`
+    const amountAllowedFormula = includeResults
+      ? `AND(TRIM($A${valRow})<>"",OR(${vFixedMatch},${vPeriodicMatch}),ISNUMBER(E${valRow}),E${valRow}>0)`
+      : `AND(TRIM($A${valRow})<>"",OR(${vFixedMatch},${vPeriodicMatch}),ISNUMBER(E${valRow}),E${valRow}>0,SUMIF($A$2:$A$${cfEnd},$A${valRow},$E$2:$E$${cfEnd})<=${billableLimitExprFor(valRow)}+0.01)`
+    const amountErrorMsg = includeResults
+      ? 'Amount (&gt; 0) is only allowed for Fixed Price / Periodic Service.'
+      : 'Amount must be &gt; 0 and cumulative total cannot exceed Amount to Be Billed (check Project Work Packages tab).'
+    const serviceStartAllowedFormula = `AND(${vPeriodicMatch},ISNUMBER(F${valRow}),F${valRow}>=DATE(2000,1,1),F${valRow}<=DATE(2199,12,31))`
+    const serviceEndAllowedFormula = `AND(${vPeriodicMatch},ISNUMBER(G${valRow}),G${valRow}>=DATE(2000,1,1),G${valRow}<=DATE(2199,12,31),IF(ISNUMBER(F${valRow}),G${valRow}>=F${valRow},TRUE))`
+    if (includeBillingItemDropdown) {
+      validations.push(
+        `<dataValidation type="list" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Work Package" error="Select a valid Work Package from the dropdown." sqref="${colRange('B')}"><formula1>BD_WorkPackageNames</formula1></dataValidation>`,
+      )
+    }
+    const dueDateAllowedFormula = `AND(ISNUMBER(D${valRow}),D${valRow}>=36526,D${valRow}<=109574,IF(TRIM($A${valRow})<>"",COUNTIFS($A$2:$A$${cfEnd},$A${valRow},$D$2:$D$${cfEnd},D${valRow})<=1,TRUE),IF(TRIM($B${valRow})<>"",COUNTIFS($B$2:$B$${cfEnd},$B${valRow},$D$2:$D$${cfEnd},D${valRow})<=1,TRUE))`
     validations.push(
-      `<dataValidation type="date" operator="greaterThan" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Date" error="Enter a valid date (DD-MMM-YYYY, e.g. 25-Dec-2026, or YYYY-MM-DD)." sqref="C${cfStart}:C${totalRows}"><formula1>DATE(2000,1,1)</formula1></dataValidation>`,
-      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Service Start Date" error="Enter a valid Service Start Date (DD-MMM-YYYY, e.g. 01-Dec-2026) for Periodic Service rows only." sqref="E${cfStart}:E${totalRows}"><formula1>${escapeXml(serviceStartAllowedFormula)}</formula1></dataValidation>`,
-      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Service End Date" error="Enter a valid Service End Date (DD-MMM-YYYY, on or after Service Start Date) for Periodic Service rows only." sqref="F${cfStart}:F${totalRows}"><formula1>${escapeXml(serviceEndAllowedFormula)}</formula1></dataValidation>`,
-      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Amount Not Allowed / Invalid" error="Amount (numeric &gt; 0) is allowed ONLY for Fixed Price and Periodic Service rows. Leave blank for T&amp;M and Usage Based." sqref="D${cfStart}:D${totalRows}"><formula1>${escapeXml(amountAllowedFormula)}</formula1></dataValidation>`,
+      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Duplicate or Invalid Date" error="Enter a valid calendar date (DD-MMM-YYYY) that does not already exist for this Billing Item / Work Package." sqref="${colRange('D')}"><formula1>${escapeXml(dueDateAllowedFormula)}</formula1></dataValidation>`,
+      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Service Start Date" error="Enter a valid Service Start Date (DD-MMM-YYYY) for Periodic Service rows only." sqref="${colRange('F')}"><formula1>${escapeXml(serviceStartAllowedFormula)}</formula1></dataValidation>`,
+      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Service End Date" error="Enter a valid Service End Date (DD-MMM-YYYY, on or after Service Start Date) for Periodic Service rows only." sqref="${colRange('G')}"><formula1>${escapeXml(serviceEndAllowedFormula)}</formula1></dataValidation>`,
+      `<dataValidation type="custom" allowBlank="1" showInputMessage="0" showErrorMessage="1" errorStyle="stop" errorTitle="Invalid Amount" error="${amountErrorMsg}" sqref="${colRange('E')}"><formula1>${escapeXml(amountAllowedFormula)}</formula1></dataValidation>`,
     )
+  }
+
+  if (includeResults) {
+    if (nonSuccessResultRows.length > 0) {
+      const editableResultRows = nonSuccessResultRows.filter(r => {
+        const proc = resultRows[r - 2]?.processingStatus
+        return !isProcessedBillingDueDateStatus(proc)
+      })
+      const newResultRows = editableResultRows.filter(r => !resultRows[r - 2]?.billingPlanItem)
+      const updateResultRows = editableResultRows.filter(r => Boolean(resultRows[r - 2]?.billingPlanItem))
+      for (const [s, e] of contiguousRowRuns(newResultRows)) {
+        pushRowValidations(s, e, true)
+      }
+      for (const [s, e] of contiguousRowRuns(updateResultRows)) {
+        pushRowValidations(s, e, false)
+      }
+    }
+  } else {
+    for (const [s, e] of contiguousRowRuns(existingOpenRows)) {
+      pushRowValidations(s, e, false)
+    }
+    if (newStartRow <= totalRows) {
+      pushRowValidations(newStartRow, totalRows, true)
+    }
   }
   const dataValidationsXml = validations.length
     ? `<dataValidations count="${validations.length}">${validations.join('')}</dataValidations>`
     : ''
+  const activeEditRow = includeResults
+    ? (nonSuccessResultRows[0] ?? 2)
+    : newStartRow
 
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  return {
+    totalRows,
+    xml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <dimension ref="A1:${lastCol}${totalRows}"/>
+  <dimension ref="A1:${dimLastCol}${totalRows}"/>
   <sheetViews>
     <sheetView showGridLines="1" tabSelected="1" workbookViewId="0">
       <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
-      <selection pane="bottomLeft" activeCell="C${cfStart}" sqref="C${cfStart}"/>
+      <selection pane="bottomLeft" activeCell="D${activeEditRow}" sqref="D${activeEditRow}"/>
     </sheetView>
   </sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
@@ -787,19 +1177,22 @@ function buildUploadDataSheetXml(
   <autoFilter ref="A1:${lastCol}${totalRows}"/>
   ${conditionalFormattingXml}
   ${dataValidationsXml}
-</worksheet>`
+</worksheet>`,
+  }
 }
 
 function buildWorkbookInternal(input: BillingDueDateTemplateInput, resultRows?: BillingDueDateResultExportRow[]): Uint8Array {
-  const entries = buildProjectWorkPackageEntries(input)
-  const assignedWpIds = entries.filter(e => e.billingItemId && e.billingType).map(e => e.wpId)
-  const wpDropdownValues = assignedWpIds.length ? assignedWpIds : entries.map(e => e.wpId)
-  const wpEndRow = Math.max(2, wpDropdownValues.length + 1)
-  const refLastRow = Math.max(2, entries.length + 1)
+  const billingItems = buildBillingItemLookupEntries(input)
+  const wpEntries = buildProjectWorkPackageEntries(input)
+  const itemEndRow = Math.max(2, billingItems.length + 1)
+  const includeResults = Array.isArray(resultRows)
+  const uploadSheet = buildUploadDataSheetXml(billingItems, itemEndRow, input.contracts || [], resultRows)
 
   const definedNames: string[] = [
-    `<definedName name="BD_WorkPackages">'Dropdown Values'!$A$2:$A$${wpEndRow}</definedName>`,
-    `<definedName name="BD_Empty">'Dropdown Values'!$B$2:$B$2</definedName>`,
+    `<definedName name="BD_WorkPackageNames">'Dropdown Values'!$B$2:$B$${itemEndRow}</definedName>`,
+    `<definedName name="BD_Items">'Dropdown Values'!$A$2:$A$${itemEndRow}</definedName>`,
+    `<definedName name="BD_Limits">'Dropdown Values'!$D$2:$D$${itemEndRow}</definedName>`,
+    `<definedName name="BD_Empty">'Dropdown Values'!$F$2:$F$2</definedName>`,
   ]
 
   const contentTypes = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -820,7 +1213,6 @@ function buildWorkbookInternal(input: BillingDueDateTemplateInput, resultRows?: 
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`
 
-  // Exact 4 visible tabs matching manager template: Upload Data, Legend, Sample Data, Project Work Packages (+ hidden Dropdown Values)
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <bookViews><workbookView activeTab="0"/></bookViews>
@@ -836,7 +1228,7 @@ function buildWorkbookInternal(input: BillingDueDateTemplateInput, resultRows?: 
 </workbook>`
 
   const workbookRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationships xmlns="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
@@ -851,11 +1243,11 @@ function buildWorkbookInternal(input: BillingDueDateTemplateInput, resultRows?: 
     'xl/workbook.xml': encoder.encode(workbookXml),
     'xl/_rels/workbook.xml.rels': encoder.encode(workbookRels),
     'xl/styles.xml': encoder.encode(buildStylesXml()),
-    'xl/worksheets/sheet1.xml': encoder.encode(buildUploadDataSheetXml(entries, refLastRow, input.contracts || [], resultRows)),
+    'xl/worksheets/sheet1.xml': encoder.encode(uploadSheet.xml),
     'xl/worksheets/sheet2.xml': encoder.encode(buildLegendSheetXml(input)),
-    'xl/worksheets/sheet3.xml': encoder.encode(buildSampleDataSheetXml(entries)),
-    'xl/worksheets/sheet4.xml': encoder.encode(buildProjectWorkPackagesSheetXml(entries, input.projectCurrency || 'INR')),
-    'xl/worksheets/sheet5.xml': encoder.encode(buildDropdownValuesSheetXml(wpDropdownValues)),
+    'xl/worksheets/sheet3.xml': encoder.encode(buildSampleDataSheetXml(billingItems)),
+    'xl/worksheets/sheet4.xml': encoder.encode(buildProjectWorkPackagesSheetXml(wpEntries, input.projectCurrency || 'INR', includeResults ? undefined : uploadSheet.totalRows)),
+    'xl/worksheets/sheet5.xml': encoder.encode(buildDropdownValuesSheetXml(billingItems)),
   }
 
   return zipSync(files, { level: 6 })

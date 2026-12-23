@@ -29,10 +29,14 @@ function setInlineString(xml: string, address: string, value: string, style?: st
   const match = address.match(/^([A-Z]+)(\d+)$/)!
   const rowNumber = Number(match[2])
   const cell = `<c r="${address}"${style ? ` s="${style}"` : ''} t="inlineStr"><is><t xml:space="preserve">${escapeXml(value)}</t></is></c>`
-  const rowPattern = new RegExp(`<row\\b(?=[^>]*\\br="${rowNumber}")[^>]*>[\\s\\S]*?<\\/row>`)
+  const rowPattern = new RegExp(`<row\\b(?=[^>]*\\br="${rowNumber}")[^>]*?(?:\\/>|>[\\s\\S]*?<\\/row>)`)
   const rowMatch = xml.match(rowPattern)
   if (rowMatch) {
     const row = rowMatch[0]
+    if (row.endsWith('/>')) {
+      const expanded = `${row.slice(0, -2)}>${cell}</row>`
+      return xml.replace(row, expanded)
+    }
     const cellPattern = new RegExp(`<c\\b(?=[^>]*\\br="${address}")[^>]*(?:\\/>|>[\\s\\S]*?<\\/c>)`)
     const replacement = row.replace(cellPattern, cell)
     const nextRow = replacement === row ? row.replace('</row>', `${cell}</row>`) : replacement
